@@ -108,6 +108,8 @@ pattern selection, timing and feedback must be verified before use.
 ## Build status
 
 A separate MIDI test UI is available to verify controller assumptions.
+The [lookbook](lookbook.html) shows concept views and example states as
+standalone PNGs in [images](images/), which can also be inspected directly.
 Concepts are awaiting feedback before implementation planning. See
 [MIDI implementation notes](noise-machine-midi.md) for sources, test setup
 and verification questions.

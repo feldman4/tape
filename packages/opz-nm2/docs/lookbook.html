@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OP-Z NM2 — Lookbook</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #000; color: #00ffa3; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1280px; margin: auto; padding: 24px clamp(16px, 4vw, 48px) 40px; }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; border-bottom: 1px solid #18533e; padding-bottom: 15px; }
+    h1 { margin: 0; font-size: 1.15rem; letter-spacing: .06em; }
+    header p { margin: 0; color: #72bc9d; font-size: .75rem; }
+    nav { display: flex; align-items: center; gap: 8px; margin: 22px 0 0; flex-wrap: wrap; }
+    button { font: inherit; color: #00ffa3; background: #000; border: 1px solid #27624a; border-radius: 3px; padding: 9px 12px; cursor: pointer; }
+    button:hover, button:focus-visible { border-color: #00ffa3; }
+    button[aria-current="page"] { color: #000; background: #00ffa3; border-color: #00ffa3; }
+    button:disabled { color: #416155; border-color: #263d33; cursor: default; }
+    .step { margin-left: auto; display: flex; gap: 8px; }
+    figure { margin: 16px 0 0; }
+    img { display: block; width: 100%; height: auto; }
+    figcaption { margin-top: 20px; max-width: 850px; }
+    h2 { font-size: 1.05rem; color: #00ffe0; margin: 0 0 12px; }
+    p, li { font-size: .9rem; line-height: 1.6; }
+    p { margin: 8px 0; }
+    ul { margin: 8px 0 0; padding-left: 1.3em; }
+    li { margin: 4px 0; color: #c1e4d3; }
+    [hidden] { display: none !important; }
+    @media (max-width: 600px) {
+      main { padding: 18px 14px 30px; }
+      .step { margin-left: 0; width: 100%; }
+      .step button { flex: 1; }
+      button { padding: 9px; }
+    }
+    .preview-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+    .preview-controls > span { color: #88b8a2; font-size: .75rem; }
+    .preview-controls button { font-size: .75rem; }
+    .preview-controls button[aria-pressed="true"] { color: #000; background: #00ffa3; border-color: #00ffa3; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>OP-Z NM2 / LOOKBOOK</h1>
+      <p>DESIGN CONCEPTS · 01—05</p>
+    </header>
+    <nav aria-label="Lookbook views">
+      <button type="button" data-view="0" aria-current="page">C1</button>
+      <button type="button" data-view="1">C2</button>
+      <button type="button" data-view="2">C3</button>
+      <button type="button" data-view="3">C4</button>
+      <button type="button" data-view="4">C5</button>
+      <div class="step">
+        <button type="button" id="previous" disabled>← Previous</button>
+        <button type="button" id="next">Next →</button>
+      </div>
+    </nav>
+    <p id="position" aria-live="polite">1 / 5 · Mixer</p>
+    <figure data-name="Mixer">
+      <img src="images/mixer-idle.png" alt="Mixer view with no tracks held; the state area is empty.">
+      <figcaption>
+        <h2>C1 / Mixer</h2>
+        <p>Hold tracks to adjust pan and level with the encoders. Nothing appears on the right when no tracks are held.</p>
+        <div class="preview-controls" aria-label="Mixer example states"><span>PREVIEW</span>
+          <button type="button" data-image="mixer-idle" data-alt="Mixer view with no tracks held; the state area is empty." aria-pressed="true">None held</button>
+          <button type="button" data-image="mixer-two-tracks" data-alt="Mixer view with pan and level dials for two held tracks." aria-pressed="false">2 tracks held</button>
+          <button type="button" data-image="mixer-four-tracks" data-alt="Mixer view with pan and level dials for four held tracks." aria-pressed="false">4 tracks held</button>
+        </div>
+        <ul>
+          <li>Y tilt moves the level virtual fader; X tilt controls filter offsets.</li>
+          <li>C1 + button selects a mute group. ALT resets virtual faders.</li>
+          <li>Which encoder controls each mixer parameter is not yet specified.</li>
+        </ul>
+      </figcaption>
+    </figure>
+    <figure data-name="Drum kit" hidden>
+      <img src="images/drum-idle.png" alt="Drum view at idle; the state area is empty.">
+      <figcaption>
+        <h2>C2 / Drum kit</h2>
+        <p>Drum buttons trigger notes. Hold one to adjust velocity with L and note duration with R.</p>
+        <div class="preview-controls" aria-label="Drum example states"><span>PREVIEW</span>
+          <button type="button" data-image="drum-idle" data-alt="Drum view at idle; the state area is empty." aria-pressed="true">Idle</button>
+          <button type="button" data-image="drum-adjusting-notes" data-alt="Drum view adjusting held notes: note 60 has velocity 90 and duration 120 ms; note 62 has velocity 110 and duration 240 ms." aria-pressed="false">Adjusting held notes</button>
+          <button type="button" data-image="drum-alt-held" data-alt="Drum view with ALT held; the state area is empty." aria-pressed="false">ALT held</button>
+        </div>
+        <p>The numbers are illustrative. Held-note values appear only while an encoder is being adjusted.</p>
+        <ul>
+          <li>C2 + button selects a kit. ALT before a drum button triggers repeat; button before ALT latches it.</li>
+          <li>ALT + L adjusts repeat speed; ALT + R adjusts groove.</li>
+        </ul>
+      </figcaption>
+    </figure>
+    <figure data-name="Performance FX" hidden>
+      <img src="images/performance-fx.png" alt="Performance FX view with an empty state area and button and encoder hints.">
+      <figcaption>
+        <h2>C3 / Performance FX</h2>
+        <p>Hold an FX button and turn L for a permanent CC-depth change, or R for a change that lasts until the button is released.</p>
+        <p>C3 + button selects a kit. FX assignments remain to be specified.</p>
+      </figcaption>
+    </figure>
+    <figure data-name="Crossfade" hidden>
+      <img src="images/crossfade-both-assigned.png" alt="Crossfade view centered between scene 2 on the left and scene 7 on the right.">
+      <figcaption>
+        <h2>C4 / Crossfade</h2>
+        <p>The first and last inner buttons in the top row are the L and R scene buttons; the remaining ten are scene slots.</p>
+        <p>The crossfader and scene assignments shown are illustrative; unassigned sides are empty.</p>
+        <div class="preview-controls" aria-label="Crossfade example assignments"><span>PREVIEW</span>
+          <button type="button" data-image="crossfade-both-assigned" data-alt="Crossfade view centered between scene 2 on the left and scene 7 on the right." aria-pressed="true">Both assigned</button>
+          <button type="button" data-image="crossfade-left-assigned" data-alt="Crossfade view centered, with scene 2 assigned on the left and the right unassigned." aria-pressed="false">Left only</button>
+          <button type="button" data-image="crossfade-unassigned" data-alt="Crossfade view centered, with neither side assigned." aria-pressed="false">Unassigned</button>
+        </div>
+        <ul>
+          <li>Hold L or R and press a scene to assign it. ALT + scene clears that scene; ALT + L or R clears that side's assignment.</li>
+          <li>Scene parameters use the OP-Z Pads add/remove gesture. The physical crossfade control is not yet specified.</li>
+        </ul>
+      </figcaption>
+    </figure>
+    <figure data-name="Guitar" hidden>
+      <img src="images/guitar.png" alt="Guitar view on MIDI channel 15, with CC 1 assigned to L and CC 9 to R.">
+      <figcaption>
+        <h2>C5 / Guitar</h2>
+        <p>Press C5 again to cycle between channels 15 and 16. Hold a CC button and turn an encoder to assign that CC to it; the button itself sends nothing.</p>
+        <p>The twelve buttons correspond to CCs 1–4 and 9–16.</p>
+      </figcaption>
+    </figure>
+    <noscript><p>Enable JavaScript to page through all five views.</p></noscript>
+  </main>
+  <script>
+    const views = [...document.querySelectorAll('figure[data-name]')];
+    const tabs = [...document.querySelectorAll('[data-view]')];
+    const previous = document.querySelector('#previous');
+    const next = document.querySelector('#next');
+    const position = document.querySelector('#position');
+    let active = 0;
+    function show(index) {
+      active = Math.max(0, Math.min(views.length - 1, index));
+      views.forEach((view, i) => { view.hidden = i !== active; });
+      tabs.forEach((tab, i) => {
+        if (i === active) tab.setAttribute('aria-current', 'page');
+        else tab.removeAttribute('aria-current');
+      });
+      previous.disabled = active === 0;
+      next.disabled = active === views.length - 1;
+      position.textContent = `${active + 1} / ${views.length} · ${views[active].dataset.name}`;
+    }
+    tabs.forEach((tab, index) => tab.addEventListener('click', () => show(index)));
+    previous.addEventListener('click', () => show(active - 1));
+    next.addEventListener('click', () => show(active + 1));
+    document.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key === 'ArrowLeft') { event.preventDefault(); show(active - 1); }
+      if (event.key === 'ArrowRight') { event.preventDefault(); show(active + 1); }
+    });
+    document.querySelectorAll('[data-image]').forEach(button => button.addEventListener('click', () => {
+      const figure = button.closest('figure');
+      figure.querySelectorAll('[data-image]').forEach(option => {
+        option.setAttribute('aria-pressed', String(option === button));
+      });
+      const image = figure.querySelector('img');
+      image.src = `images/${button.dataset.image}.png`;
+      image.alt = button.dataset.alt;
+    }));
+  </script>
+</body>
+</html>
