@@ -102,14 +102,7 @@ lifetime are not yet specified.
 
 Press C1 and C4 together to sync OP-Z state using the final pattern with all
 parameter values set to 1. After sync, the app ends in whichever of C1 or C4
-was pressed first. This operation overwrites values in the reserved pattern;
-pattern selection, timing and feedback must be verified before use.
+was pressed first. The sync sequence matches OP-Z Pads and overwrites values
+in the reserved pattern. Pattern selection, timing and feedback must be
+verified on hardware before use.
 
-## Build status
-
-A separate MIDI test UI is available to verify controller assumptions.
-The [lookbook](lookbook.html) shows concept views and example states as
-standalone PNGs in [images](images/), which can also be inspected directly.
-Concepts are awaiting feedback before implementation planning. See
-[MIDI implementation notes](noise-machine-midi.md) for sources, test setup
-and verification questions.

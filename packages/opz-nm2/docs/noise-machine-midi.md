@@ -113,8 +113,8 @@ not the hardware. Record device configuration separately.
 - What controls the C4 crossfade, what do scene buttons do when pressed alone,
   and how do assignments and editing behave when both sides point to one scene?
 - In C5, define initial channel, encoder value/pickup and assignment lifetime.
-- Define sync's reserved pattern, exact message sequence and failure behavior;
-  verify the program-change mapping and OP-Z feedback on hardware.
+- Verify the OP-Z Pads sync sequence's program-change mapping, timing and OP-Z
+  feedback on hardware; see the [implementation plan](implementation-plan.md).
 - Define precedence for mode changes versus modifier chords, especially C1 +
   track versus C1 + mute-group button, and behavior for held controls when
   changing modes. Avoid inventing tap/hold timing without a decision.
