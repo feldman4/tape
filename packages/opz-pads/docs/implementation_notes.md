@@ -40,7 +40,7 @@ User workflows belong in
   Clicking a cell plots recent pre- and post-offset values. Define the
   history window, sampling and exact grid mapping.
 - Mixer button 1 plus DATA push syncs parameter state by selecting project 10,
-  pattern 16, waiting 300 ms and setting CC 1-16 on all channels to 126.
+  pattern 16, waiting 300 ms and setting CC 1-16 on all channels to 1.
   After another 300 ms, return to the last observed pattern if known; otherwise
   ask the user to select one. The calibration operation itself creates the
   required pattern values. This relies on switch timing rather than device
@@ -88,27 +88,35 @@ User workflows belong in
   while a parameter control is moving, stopping repetition when it stops.
   Verify drum parameter labels, CC assignments and audition timing on
   hardware.
-- Performance FX pads learn notes while stopped. With a pad held, a rapid
-  bidirectional OP-Z CC gesture adds or removes that parameter. DATA
-  encoder sets its offset and a click finalizes it; the scene is at
-  full depth during editing. A reversal within 500 ms of the prior movement
-  toggles a CC 1–16 parameter on the latest held pad.
+- Performance FX pads learn notes while stopped. With one crossfade button
+  held and no pad held, OP-Z CC movements edit its assigned scene. A reversal
+  across the locked value within one second of the button press adds a CC 1–16
+  parameter for down then up, or removes it for up then down. Each button press
+  permits at most one addition or removal. Unassigned CCs pass through without
+  restoration; after adding one, its final gesture value becomes the locked
+  value. Other movements adjust an existing offset while restoring its locked
+  OP-Z value.
 - Performance FX pad types are mutually exclusive: note LEDs are green,
   scene LEDs orange, and custom-slot LEDs red. Use low default brightness;
   increase a pressed pad's brightness with pressure and a crossfaded
   scene pad's brightness with its crossfade depth.
-- Pot 2 assigns a held pad's scene to crossfader A (bottom) or B (top);
-  with no pad held it clears the corresponding assignment. A gesture requires
-  15 CC steps in one direction, restarting on reversal or a pad change. Each parameter
+- Button 1 or 2 and a pad assign crossfader A (bottom) or B (top), creating
+  an empty scene pad when needed. Both buttons and a pad clear the pad; A and B
+  remain green and red in this mode, while other assigned pads are yellow.
+  Empty scene pads and their crossfader assignments persist. Each parameter
   blends between A and B offsets, treating an absent side as zero. For
   a pressed pad, pressure blends between that crossfader result and the
   pad's offsets: at maximum pressure the pad weight is 1 and crossfader
-  weight is 0; at minimum the reverse. The latest held scene pad wins;
-  results are clamped, require a known base, and restore known bases on release.
+  weight is 0; at minimum the reverse. The latest held scene pad wins.
+  Crossfader offsets persist in mixer, drum and empty scenes and are replaced
+  by the next FX scene; held-pad effects end when leaving. Results are
+  clamped, require a known base, and restore known bases when effects end.
 - Support 16 custom performance FX slots with channel, CC and value range.
   Pad aftertouch spans the range; holding a pad and push-turning DATA swaps
   slots. Custom values override offsets for the same CC; the latest held custom
-  pad wins. FX CC output is sent only to Ableton. Definitions are browser-global.
+  pad wins. Note-off sends the slot's first value, then restores any other
+  effect or known base; CC 16 note-off is unscaled. FX CC output is sent only
+  to Ableton. Definitions are browser-global.
 
 ## Persistence
 

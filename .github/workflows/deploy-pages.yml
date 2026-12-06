@@ -29,15 +29,15 @@ jobs:
         run: npm ci
       - name: Build Tape
         run: npm run build:tape
-      - name: Build Loop Pad
-        run: npm run build:loop-pad
+      - name: Build OP-Z Sampler
+        run: npm run build:opz-sampler
       - name: Build OP-Z Pads
         run: npm run build:opz-pads
       - name: Assemble Pages site
         run: |
           mkdir deploy
           cp -R packages/tape/dist/. deploy/
-          cp -R packages/loop-pad/dist deploy/loop-pad
+          cp -R packages/opz-sampler/dist deploy/opz-sampler
           cp -R packages/opz-pads/dist deploy/opz-pads
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

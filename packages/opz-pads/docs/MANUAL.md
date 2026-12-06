@@ -21,7 +21,7 @@ and physical pad 1 to app pad 13. The iRig MIDI check uses physical labels.
 A project contains 16 scene slots, shown on the Project page. Scene 1 is
 always the mixer; slots 2–16 can contain drum kits or performance FX scenes.
 Choose a slot's type on the Project page. Changing its type replaces its
-contents.
+contents without confirmation.
 
 Select a scene using the iRig's **SCENE** button and the corresponding pad,
 then move the fader to tell the app which scene is active. The Project page
@@ -98,9 +98,9 @@ display incomplete or stale.
 
 Hold **button 1** and press **DATA** to sync parameter state. The app selects
 project 10, pattern 16, waits 300 ms, and sets CCs 1–16 on all channels to
-126. After another 300 ms it returns to the last observed OP-Z pattern, if
+1. After another 300 ms it returns to the last observed OP-Z pattern, if
 known; otherwise, select a working pattern yourself. The OP-Z should send
-changed values when the working pattern loads; values equal to 126 are
+changed values when the working pattern loads; values equal to 1 are
 already known. This gesture does not guess mutes.
 
 The reserved pattern's parameter values are overwritten. Avoid changing
@@ -156,7 +156,11 @@ Unassigned pads are dark. Assignments are exclusive: assigning a different
 type replaces the previous one.
 The Scene view shows each scene pad's current blend depth and each custom
 pad's pressure as horizontal bars. The iRig-style controls to the left of the
-pads show the fader position and A (bottom) and B (top) assignments.
+pads show the virtual fader position and A (bottom) and B (top) assignments.
+The detail column shows the scene pad with the highest current blend depth,
+including its grid position, crossfader assignment and offsets grouped by
+channel and ordered by CC. If depths tie, the lowest-numbered pad is shown.
+When no scene pad has a positive depth, no pad details are shown.
 The fader spans the bottom two pad rows. Scene depth is the pad's blend
 weight; individual parameters may still be overridden by custom slots or
 lack a known base. Pot markers show their last received positions and are
@@ -171,29 +175,51 @@ OP-Z and Ableton, except channel 13 notes, which go only to OP-Z.
 
 ### Add and edit parameter offsets
 
-1. Hold a pad and quickly move an OP-Z parameter control in opposite
-   directions to add that parameter to the pad's scene.
-2. Turn the iRig **DATA encoder** to set the parameter's offset. The scene
-   is applied at full depth while the offset is being set.
-3. Click the DATA encoder to finalize the offset.
+Release all pads and hold button 1 for A or button 2 for B. Quickly move an
+OP-Z parameter down, then up, to add it to that side's scene pad. Move it up,
+then down, to remove it. Both movements must occur within one second of pressing
+the button and cross the locked starting value. Earlier CC activity does not
+affect the gesture. Each button press can add or remove only one parameter;
+release and press again for another gesture. Feedback at the locked value is
+ignored so restoring OP-Z does not trigger a gesture. Removing the last parameter
+leaves the scene pad and its crossfader assignments intact. Only CCs 1–16 are
+learned. Before a CC is added, its incoming values pass through normally and
+the app does not send its locked value back to OP-Z. The value at the end of
+the add gesture becomes its locked value for subsequent edits.
 
-To remove a parameter, hold the pad and quickly move that OP-Z control in
-opposite directions again. Outside offset editing, pad pressure controls
-how much of the scene's offsets is applied. The reversal must occur within
-500 ms of the preceding movement. Only CCs 1–16 are learned. The most
-recently held pad is the target of learning and editing; releasing it ends
-editing. The original OP-Z parameter remains unchanged by scene offsets.
+While holding the button, turn an added parameter to change its offset; an
+up-then-down gesture within the button's one-second window removes it instead.
+Changes accumulate in the offset, and the app sends the locked value back to
+OP-Z on each change. For an already-added parameter, this is the value known
+when the button was pressed, or the first received value if it was unknown.
+The latter establishes a baseline without changing the offset. This requires
+OP-Z parameter feedback and working MIDI output to OP-Z. Pad pressure applies
+scene offsets but does not edit them.
 
 ### Crossfade scenes
 
-Hold a pad and turn **pot 2** left to assign its scene to crossfader A
-(bottom), or right to assign it to B (top). With no pad held, turn pot 2
-left or right to clear the A or B assignment, respectively. Move at least
-15 CC values continuously in that direction; reversing direction or changing
-which pads are held starts a new gesture. If the pot's position is unknown,
-the first received value establishes the starting point.
+Hold **button 1** and press a scene pad to assign crossfader A (bottom), or
+hold **button 2** and press a scene pad to assign B (top). You can also hold
+the pad first and press the button. An empty pad becomes an empty scene pad
+when assigned. Selecting the assigned pad again unassigns that side. While a
+button is held, scene pads with parameters are dim green for A or red for B;
+empty pads are off but still selectable. The selected pad is bright even if
+it has no parameters.
 
-Move the iRig fader between A at the bottom and B at the top. Scene values
+To clear any assigned pad, hold both buttons and press it. In this mode, A
+is bright green, B is bright red, and other assigned pads are bright yellow.
+A pad assigned to both A and B lights both colors. Clearing a pad also removes
+its crossfader assignments.
+
+Move the iRig fader between A at the bottom and B at the top. Each FX scene
+remembers its virtual fader position for the current session. On returning to
+a scene, the physical fader must come within 3 MIDI values of, or cross, that
+position before it takes control. Until pickup, button 1 lights yellow when the
+fader must move down and button 2 lights yellow when it must move up, regardless
+of assignments. After pickup, button 1 lights green if A has a scene pad and
+button 2 lights red if B has one; unassigned buttons are dark. Brightness
+follows the virtual crossfade position: green is brightest at A and red is
+brightest at B, with a faint minimum brightness. Scene values
 are offsets: when a parameter is present in both scenes, the fader blends
 between their offsets. If it is present only in A, its offset fades from
 full at A to zero at B; a B-only offset fades from zero at A to full at B.
@@ -204,9 +230,12 @@ nothing; at minimum pressure the crossfader state is used. If several scene
 pads are held, the most recently pressed scene pad controls the blend; releasing
 it returns control to the previous one. Offsets are added to the latest known
 base value, rounded and clamped to 0–127. The app waits for an OP-Z value or
-an app-set parameter value before applying an offset, and restores known base
-values when an effect ends or the scene changes. CC 16 is then scaled by the
-mixer fader. Calculated FX CCs go only to Ableton, not OP-Z.
+an app-set parameter value before applying an offset. Crossfader offsets stay
+active when switching to a mixer, drum or empty scene, including for incoming
+and app-set parameter changes. Entering another performance FX scene replaces
+them with that scene's crossfader offsets; held-pad effects end when leaving
+their scene. Known base values are restored when an effect ends. CC 16 is then
+scaled by the mixer fader. Calculated FX CCs go only to Ableton, not OP-Z.
 
 ### Custom performance FX slots
 
@@ -218,20 +247,32 @@ are allowed. Hold a pad and push-turn the DATA encoder to assign or switch
 slots. Custom CCs go only to Ableton. If held custom pads target the same CC,
 the most recently pressed wins; custom values override scene offsets on that
 CC. On release the app restores the scene value or the last known base; if no
-base was received, it cannot restore that CC. Custom slot definitions are
+base was received, it cannot restore that CC. Each note-off first sends the
+slot's first value, even if it was already sent; remaining effects or a known
+base are then restored. For CC 16 this release value is sent unscaled.
+Custom slot definitions are
 stored in the browser independently of projects and are not included in
 project exports.
 
 ## Saving and loading
 
 On the Project page, name and save the current 16-scene project or current
-drum kit in the corresponding library. Click a name to load it, or its X to
-delete it. A kit loads into the current scene, including an empty scene; drag a
-kit name onto a scene slot to load it there instead. The mixer cannot be
-replaced. Dropping a kit replaces the target without confirmation. Init project
-starts a new project; Init kit replaces the current non-mixer scene with an
-empty drum kit. Saving over an existing name replaces it without confirmation;
-other replacements and deletions require confirmation. Names are trimmed and case-sensitive. Library entries
+drum or performance FX kit in the corresponding library. Both kit types share
+the kit list; their icons distinguish them. Click a name to load it, or its X
+to delete it. A kit loads into the current scene, including an empty scene;
+drag a kit name onto a scene slot to load it there instead. The mixer cannot be
+replaced. Dropping a kit replaces the target without confirmation.
+
+The scene card shows the name used when its kit was last saved or loaded.
+Renaming a library entry or editing a kit does not change an existing scene's
+name; saving or loading again gives it the new name. Unnamed scenes show no
+name. Scene names are included in projects and kit files.
+
+Init project starts a new project; Init kit replaces the current non-mixer
+scene with an empty kit of its existing type, or a drum kit if the scene was
+empty. Saving over an existing name replaces it without confirmation;
+deleting a kit also requires no confirmation. Other replacements and project
+deletions require confirmation. Names are trimmed and case-sensitive. Library entries
 are snapshots: subsequent edits to the current project do not change a saved
 entry until it is saved again.
 
@@ -245,8 +286,7 @@ An invalid or unsupported stored library is cleared and replaced with an empty
 library; the working project and other browser storage are not cleared.
 Importing over an existing library name requires confirmation. The working project
 and libraries are stored in the browser; keep disk backups because browser
-storage can be cleared. There is no separate performance FX kit library; FX
-scenes are saved as part of projects.
+storage can be cleared.
 
 ## OP-Z diagnostics
 

@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ControllerState } from '../engine/controller.ts';
 import type { Engine } from '../engine/engine.ts';
-import type { CustomSlot, DrumChannel, EditableSceneType } from '../project/model.ts';
+import type { CustomSlot, DrumChannel, EditableSceneType, FxScene } from '../project/model.ts';
 import { validateCustomSlots } from '../project/model.ts';
 import { kitDragType, LibraryView } from './Library.tsx';
 
@@ -64,7 +64,7 @@ export function ScenesView({ engine, onTypeChange, reportError }: ScenesProps) {
   return <div className="scenes-layout"><aside><h2>CURRENT SCENE</h2>
     <div className="big">{String(engine.scene + 1).padStart(2, '0')}</div>
     <p className="accent">{engine.project.scenes[engine.scene].type.toUpperCase()}</p>
-    <h2>PAD STATUS</h2><PadGrid engine={engine} compact /><p>SELECT SCENE ON iRIG</p></aside>
+    <PadGrid engine={engine} compact /></aside>
     <div className="scene-grid">{engine.project.scenes.map((item, index) =>
       <article key={index} className={`scene-card ${index === engine.scene ? 'selected' : ''}`}
         onDragOver={(event) => {
@@ -77,20 +77,22 @@ export function ScenesView({ engine, onTypeChange, reportError }: ScenesProps) {
           if (!index || !Array.from(event.dataTransfer.types).includes(kitDragType)) return;
           event.preventDefault();
           try {
-            const kit: unknown = JSON.parse(event.dataTransfer.getData(kitDragType));
-            engine.setKit(index, kit);
+            const entry: unknown = JSON.parse(event.dataTransfer.getData(kitDragType));
+            if (typeof entry !== 'object' || entry === null || !('name' in entry) || typeof entry.name !== 'string' || !('kit' in entry)) {
+              throw new Error('Invalid kit drag data');
+            }
+            engine.setKit(index, entry.kit, entry.name);
           } catch (error) {
             reportError(`Could not load kit: ${error instanceof Error ? error.message : String(error)}`);
           }
         }}>
         <span>{String(index + 1).padStart(2, '0')}</span>
-        <div className="scene-icon">{item.type === 'mixer' ? '▥' : item.type === 'drum' ? '∿' : item.type === 'fx' ? '✦' : '◇'}</div>
-        <strong className={item.type}>{item.type.toUpperCase()}</strong>
-        {index ? <label>Type <select data-scene-type={index} value={item.type} onChange={(event) => {
+        {(item.type === 'drum' || item.type === 'fx') && item.name && <span className="scene-name" title={item.name}>{item.name}</span>}
+        {index ? <select aria-label={`Scene ${index + 1} type`} className={item.type} data-scene-type={index} value={item.type} onChange={(event) => {
           const value = event.currentTarget.value;
           if (value === 'empty' || value === 'drum' || value === 'fx') onTypeChange(index, value);
-        }}><option value="empty">Empty</option><option value="drum">Drum kit</option><option value="fx">Performance FX</option></select></label>
-          : <small>FIXED MIXER</small>}
+        }}><option value="empty">◇ Empty</option><option value="drum">∿ Drum kit</option><option value="fx">✦ Performance FX</option></select>
+          : <strong>▥ Mixer</strong>}
       </article>)}</div>
     <LibraryView engine={engine} reportError={reportError} />
   </div>;
@@ -159,6 +161,34 @@ export function DrumView({ engine }: EngineProps) {
     <p>Hold pads while moving controls to audition changes.</p></aside></div>;
 }
 
+function FxPadDetails({ scene, index, fader }: { scene: FxScene; index: number | null; fader: number }) {
+  const pad = index === null ? null : scene.pads[index];
+  if (index === null || pad?.type !== 'scene') {
+    return <aside className="fx-pad-details" aria-label="Active FX pad"><h2>ACTIVE SCENE</h2><p>No active scene pad</p></aside>;
+  }
+  const isA = scene.a === index;
+  const isB = scene.b === index;
+  const offsets = [...pad.offsets].sort((a, b) => a.channel - b.channel || a.cc - b.cc);
+  return <aside className="fx-pad-details" aria-label="Active FX pad">
+    <h2>ACTIVE SCENE</h2>
+    <div className="fx-pad-location">
+      <div className="fx-mini-grid" role="img" aria-label={`Pad ${index + 1} position`}>
+        {scene.pads.map((_, padIndex) => <span key={padIndex} className={index === padIndex ? 'selected' : ''} />)}
+      </div>
+      {(isA || isB) && <div className="fx-mini-fader" role="img" aria-label={`Crossfader ${isA && isB ? 'A and B' : isA ? 'A' : 'B'}`}>
+        <span>{isB ? 'B' : ''}</span><i><b style={{ bottom: `${fader / 127 * 100}%` }} /></i><span>{isA ? 'A' : ''}</span>
+      </div>}
+      <strong>PAD {String(index + 1).padStart(2, '0')}</strong>
+    </div>
+    <div className="fx-offsets">
+      {offsets.map((offset, offsetIndex) => <Fragment key={`${offset.channel}:${offset.cc}`}>
+        {(offsetIndex === 0 || offsets[offsetIndex - 1].channel !== offset.channel) && <h3>CHANNEL {offset.channel + 1}</h3>}
+        <div><span>CC {offset.cc}</span><span>{offset.offset >= 0 ? '+' : ''}{offset.offset}</span></div>
+      </Fragment>)}
+    </div>
+  </aside>;
+}
+
 export function PerformanceFxView({ engine, onSaveSlots, reportError }: EngineProps & {
   onSaveSlots: (slots: CustomSlot[]) => void;
   reportError: (message: string) => void;
@@ -168,16 +198,17 @@ export function PerformanceFxView({ engine, onSaveSlots, reportError }: EnginePr
   if (scene.type !== 'fx') return null;
   const slot = engine.customSlots[slotIndex];
   const depths = engine.fxDepths;
-  return <div className="drum-layout"><div className="fx-pad-layout">
-    <ControllerControls fader={engine.fader} pots={engine.pots} crossfade={{ a: scene.a, b: scene.b }} />
+  const activePad = scene.pads.reduce<number | null>((best, pad, index) =>
+    pad?.type === 'scene' && depths[index] > (best === null ? 0 : depths[best]) ? index : best, null);
+  return <div className="drum-layout fx-layout"><div className="fx-pad-layout">
+    <FxPadDetails scene={scene} index={activePad} fader={engine.fxFader} />
+    <ControllerControls fader={engine.fxFader} pots={engine.pots} crossfade={{ a: scene.a, b: scene.b }} />
     <div className="drum-grid">{scene.pads.map((pad, index) =>
     <article key={index} className={`drum-card fx-card ${pad?.type === 'scene' ? 'orange' : pad?.type === 'custom' ? 'red' : pad?.type === 'note' ? 'green' : ''}`}>
       <div className="fx-card-head"><span>{String(index + 1).padStart(2, '0')}</span><b>{scene.a === index ? 'A ' : ''}{scene.b === index ? 'B' : ''}</b></div>
       <h2>{pad?.type.toUpperCase() ?? 'UNASSIGNED'}</h2>
-      <p>{pad?.type === 'note' ? `CH ${pad.channel + 1} · NOTE ${pad.note}` :
-        pad?.type === 'custom' ? `SLOT ${pad.slot + 1}` : pad?.type === 'scene' ?
-          pad.offsets.map((offset) => `CH ${offset.channel + 1} CC ${offset.cc}: ${offset.offset >= 0 ? '+' : ''}${offset.offset}`).join(', ') || 'NO OFFSETS' :
-          'HOLD + ASSIGN'}</p>
+      {pad?.type === 'note' ? <p>{`NOTE ${pad.note}`}</p> :
+        pad?.type === 'custom' ? <p>{`SLOT ${pad.slot + 1}`}</p> : null}
       {(pad?.type === 'scene' || pad?.type === 'custom') && <div className="fx-depth">
         <small>{pad.type === 'scene' ? 'DEPTH' : 'PRESSURE'} {Math.round(depths[index] * 100)}%</small>
         <div className="bar" role="img" aria-label={`Pad ${index + 1} ${pad.type === 'scene' ? 'depth' : 'pressure'} ${Math.round(depths[index] * 100)}%`}>
@@ -186,7 +217,8 @@ export function PerformanceFxView({ engine, onSaveSlots, reportError }: EnginePr
       </div>}
     </article>)}</div></div>
     <aside className="mapping"><h2>PERFORMANCE FX</h2>
-      <p>Hold a pad and reverse an OP-Z parameter to add an offset. Turn DATA; click to finish. Reverse the same parameter again while holding the pad to remove it. Hold + turn pot 2 at least 15 CC steps left for A or right for B; turn without a pad to clear that side.</p>
+      <p>Hold button 1 or 2 and press an empty or scene pad (or vice versa) to select A or B; select it again to unassign. Hold both buttons and press a pad to clear it. Hold one button without a pad and turn an added OP-Z parameter to edit its offset. Within one second of pressing the button, move a parameter down then up to add it, or up then down to remove it. Only added parameters are restored to OP-Z.</p>
+      <p>Move the fader toward the lit button to pick up the saved crossfader position.</p>
       <p>Hold + push-turn DATA selects a custom slot. Effects are sent to Ableton only.</p>
       <p>TRANSPORT: <strong className="accent">{engine.transport.toUpperCase()}</strong></p>
       <h2>CUSTOM SLOTS</h2>

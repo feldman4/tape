@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { flipPadIndex } from '../src/irig/midi.ts';
+import { padLedMessages } from '../src/irig/leds.ts';
 
 const url = process.env.OPZ_PADS_URL ?? 'http://localhost:5173/tape/opz-pads/';
 const browser = await chromium.launch({ headless: true });
@@ -381,6 +382,8 @@ try {
   await page.getByLabel('Physical pad').selectOption('16');
   await page.getByRole('button', { name: 'Send color' }).click();
   assert.deepEqual((await sent('irig')).slice(-2), [[0xb0, 76, 100], [0xb0, 77, 127]], 'physical pad 16 maps correctly');
+  await page.getByLabel('Palette color').selectOption({ label: 'FX clear eligible' });
+  assert.match(await page.locator('.irig-colors').textContent(), /Red 127, green 100/);
   await page.getByLabel('Color source').selectOption('gradient');
   for (const [name, low, high] of [
     ['Mixer fader scale', [7, 5], [0, 127]],
@@ -589,7 +592,7 @@ try {
   await emitApp('irig', [0xb0, 96, 64]);
   assert((await sent('opz')).some((m) => m.join() === '129,40,0'), 'scene change releases sounding notes');
   await emit('opz', [0xb1, 5, 75]);
-  assert.equal(await page.locator('.mixer-layout').count(), 1, 'Scene switches back to the mixer');
+  await page.locator('.mixer-layout').waitFor();
   await emitApp('irig', [0xb2, 96, 64]);
   assert.equal(await page.getByRole('heading', { name: 'EMPTY SCENE' }).count(), 1, 'unconfigured scenes show an empty state');
   await page.getByRole('button', { name: 'OP-Z', exact: true }).click();
@@ -620,9 +623,53 @@ try {
   const project = JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1')));
   assert.deepEqual(project.scenes[1].pads[0], { channel: 1, note: 40, velocity: 90 });
   assert.deepEqual(project.scenes[1].pads[1], { channel: 12, note: 48, velocity: 127 }, 'performance FX assignments persist');
-  page.once('dialog', (dialog) => dialog.dismiss());
-  await page.locator('[data-scene-type="1"]').selectOption('empty');
-  assert.equal(await page.locator('[data-scene-type="1"]').inputValue(), 'drum', 'cancel keeps the scene type');
+  const sceneCards = page.locator('.scene-card');
+  assert.equal(await page.getByRole('heading', { name: 'PAD STATUS' }).count(), 0);
+  assert.equal(await page.locator('.scenes-layout aside .pad-grid .pad').count(), 16);
+  assert.equal(await page.getByText('SELECT SCENE ON iRIG').count(), 0);
+  assert.equal(await page.getByText('See the manual for setup and limitations.').count(), 0);
+  assert.equal(await sceneCards.count(), 16);
+  assert.equal(await sceneCards.first().locator('select').count(), 0, 'mixer type is fixed');
+  assert.match(await sceneCards.first().textContent(), /01\s*▥ Mixer/);
+  assert.equal(await page.getByLabel('Scene 2 type').count(), 1);
+  assert.deepEqual(await page.getByLabel('Scene 2 type').locator('option').allTextContents(),
+    ['◇ Empty', '∿ Drum kit', '✦ Performance FX']);
+  const typeDialogs = [];
+  const onTypeDialog = (dialog) => { typeDialogs.push(dialog.message()); return dialog.dismiss(); };
+  page.on('dialog', onTypeDialog);
+  const testType = page.getByLabel('Scene 15 type');
+  await testType.selectOption('drum');
+  await testType.selectOption('fx');
+  await page.waitForFunction(() => document.querySelector('[data-scene-type="14"]').value === 'fx');
+  for (const width of [1536, 1451, 1450, 1200, 900, 701, 700, 560, 401, 400, 375, 360, 320]) {
+    await page.setViewportSize({ width, height: 1024 });
+    const layout = await testType.evaluate((select) => {
+      const card = select.closest('.scene-card');
+      const number = card.querySelector('span').getBoundingClientRect();
+      const bounds = select.getBoundingClientRect();
+      const style = getComputedStyle(select);
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      context.font = style.font;
+      return {
+        type: select.value,
+        cardHeight: card.getBoundingClientRect().height,
+        fontSize: style.fontSize,
+        rows: number.bottom <= bounds.top,
+        fits: context.measureText(select.selectedOptions[0].textContent).width <=
+          select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        pageFits: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+      };
+    });
+    assert(layout.type === 'fx' && layout.rows && layout.fits && layout.pageFits && layout.fontSize === '14px' &&
+      layout.cardHeight >= 110 && layout.cardHeight <= 160,
+      `scene type fits beneath the number in a pad-sized card at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1536, height: 1024 });
+  await testType.selectOption('empty');
+  page.off('dialog', onTypeDialog);
+  assert.deepEqual(typeDialogs, [], 'changing a scene type never asks for confirmation');
+  assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[14].type, 'empty');
   const projectLibrary = page.getByRole('region', { name: 'Project library' });
   const kitLibrary = page.getByRole('region', { name: 'Kit library' });
   const dropFiles = async (target, files) => target.locator('.library-list').evaluate((element, entries) => {
@@ -707,6 +754,12 @@ try {
   await page.getByLabel('Kit name').fill('Snapshot');
   await page.getByRole('button', { name: 'Save kit' }).click();
   assert.equal(await page.getByRole('button', { name: 'Snapshot', exact: true }).count(), 2);
+  assert.equal(await sceneCards.nth(1).locator('.scene-name').textContent(), 'Snapshot');
+  assert.equal(await kitLibrary.getByRole('button', { name: 'Snapshot', exact: true }).getAttribute('aria-description'), 'Drum kit');
+  await page.getByLabel('Kit name').fill('Uncommitted name');
+  assert.equal(await sceneCards.nth(1).locator('.scene-name').textContent(), 'Snapshot',
+    'typing a kit name does not rename the scene');
+  await page.getByLabel('Kit name').fill('Snapshot');
   const kitDownloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download kit Snapshot' }).click();
   const kitDownload = await kitDownloadPromise;
@@ -743,7 +796,6 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Snapshot', exact: true }).count(), 2, 'both libraries persist');
   assert.equal(await page.getByRole('region', { name: 'Kit library' }).getByRole('button', { name: 'Snapshot', exact: true }).isDisabled(), true);
   const kitDrag = kitLibrary.locator('.kit-drag').filter({ hasText: 'Snapshot' });
-  const sceneCards = page.locator('.scene-card');
   await kitDrag.dragTo(sceneCards.nth(0));
   assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[0].type, 'mixer',
     'dragging a kit cannot replace the mixer');
@@ -755,15 +807,29 @@ try {
   await page.reload();
   await page.getByRole('button', { name: 'Project', exact: true }).click();
   assert.equal(await page.locator('[data-scene-type="3"]').inputValue(), 'drum', 'dropped kits persist after reload');
+  page.on('dialog', onTypeDialog);
+  await page.getByLabel('Scene 4 type').selectOption('fx');
+  page.off('dialog', onTypeDialog);
+  assert.deepEqual(typeDialogs, [], 'changing a populated scene type does not ask for confirmation');
+  const replacedScene = JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[3];
+  assert.equal(replacedScene.type, 'fx');
+  assert(replacedScene.pads.every((pad) => pad === null), 'changing type replaces the scene contents');
   await dropFiles(kitLibrary, [
     { name: 'Low Bass.json', content: JSON.stringify(kitFile) },
     { name: 'kit_Snare Unit.json', content: JSON.stringify(kitFile) },
   ]);
   await page.getByRole('button', { name: 'Download kit Low Bass' }).waitFor();
   await page.getByRole('button', { name: 'Download kit Snare Unit' }).waitFor();
-  page.once('dialog', (dialog) => dialog.accept());
+  const kitDeleteDialogs = [];
+  const onKitDeleteDialog = (dialog) => { kitDeleteDialogs.push(dialog.message()); void dialog.dismiss(); };
+  page.on('dialog', onKitDeleteDialog);
   await page.getByRole('button', { name: 'Delete kit Low Bass' }).click();
-  page.once('dialog', (dialog) => dialog.accept());
+  page.off('dialog', onKitDeleteDialog);
+  assert.deepEqual(kitDeleteDialogs, [], 'deleting a kit does not ask for confirmation');
+  assert.equal(await page.getByRole('button', { name: 'Delete kit Low Bass' }).count(), 0);
+  library = JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-library-v1')));
+  assert.equal(library.kits.some((item) => item.name === 'Low Bass'), false, 'kit deletion is persisted');
+  assert.equal(library.kits.some((item) => item.name === 'Snare Unit'), true, 'other kits remain saved');
   await page.getByRole('button', { name: 'Delete kit Snare Unit' }).click();
   await emitApp('irig', [0xb2, 96, 64]);
   page.once('dialog', (dialog) => dialog.accept());
@@ -778,8 +844,10 @@ try {
   assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[2].pads[0].velocity, 45,
     'importing a kit does not replace the current scene');
   await kitLibrary.locator('.kit-drag').filter({ hasText: 'Night Beat' }).dragTo(sceneCards.nth(3));
-  assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[3].pads[0].velocity, 30,
+  const nightBeatDrop = JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[3];
+  assert.equal(nightBeatDrop.pads[0].velocity, 30,
     'dropping a kit replaces an occupied scene without confirmation');
+  assert.equal(nightBeatDrop.name, 'Night Beat', 'the library entry name overrides the name embedded in the kit');
   page.once('dialog', (dialog) => dialog.accept());
   await kitLibrary.getByRole('button', { name: 'Night Beat', exact: true }).click();
   assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[2].pads[0].velocity, 30);
@@ -799,12 +867,10 @@ try {
   page.once('dialog', (dialog) => dialog.dismiss());
   await page.getByRole('button', { name: 'Delete project Snapshot' }).click();
   assert.equal(await page.getByRole('button', { name: 'Delete project Snapshot' }).count(), 1);
-  page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Delete kit Snapshot' }).click();
   page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Delete project Snapshot' }).click();
   assert.equal(await page.getByRole('button', { name: 'Snapshot', exact: true }).count(), 0);
-  page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Delete kit Night Beat' }).click();
   page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Delete project Night Mix' }).click();
@@ -837,10 +903,26 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Scene', exact: true }).getAttribute('aria-current'), 'page');
   await page.getByRole('button', { name: 'Project', exact: true }).click();
   const fxType = page.locator('[data-scene-type="15"]');
-  if (await fxType.inputValue() !== 'empty') page.once('dialog', (dialog) => dialog.accept());
   await fxType.selectOption('fx');
   await emitApp('irig', [0xbf, 96, 64]);
   await page.getByRole('button', { name: 'Scene', exact: true }).click();
+  await page.getByLabel('Active FX pad').getByText('No active scene pad').waitFor();
+  assert.equal(await page.getByText('HOLD + ASSIGN').count(), 0);
+  await emitApp('irig', [0xbf, 90, 127]);
+  await emitApp('irig', [0x92, 60, 127]);
+  await emitApp('irig', [0x82, 60, 0]);
+  let blankScene = JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[15];
+  assert.deepEqual(blankScene.pads[2], { type: 'scene', offsets: [] });
+  assert.equal(blankScene.a, 2);
+  await page.locator('.fx-pad-layout .drum-card').nth(2).getByText('SCENE').waitFor();
+  await emitApp('irig', [0xbf, 91, 127]);
+  await emitApp('irig', [0x92, 60, 127]);
+  await emitApp('irig', [0x82, 60, 0]);
+  await emitApp('irig', [0xbf, 90, 0]);
+  await emitApp('irig', [0xbf, 91, 0]);
+  blankScene = JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[15];
+  assert.equal(blankScene.pads[2], null);
+  assert.equal(blankScene.a, null);
   await emitApp('irig', [0xbf, 94, 0]);
   await emitApp('irig', [0xbf, 95, 127]);
   await page.getByRole('img', { name: 'Pot 1 position 0' }).waitFor();
@@ -878,10 +960,16 @@ try {
   await page.getByRole('img', { name: 'Pad 1 pressure 50%' }).waitFor();
   await emitApp('irig', [0x80, 60, 0]);
   await emitApp('irig', [0xbf, 95, 100]);
+  await emit('opz', [0xb0, 1, 50]);
+  await emitApp('irig', [0xbf, 91, 127]);
   await emitApp('irig', [0x91, 60, 127]);
-  for (const value of [40, 60, 50]) await emit('opz', [0xb0, 1, value]);
+  await emitApp('irig', [0x81, 60, 0]);
+  for (const value of [40, 60]) await emit('opz', [0xb0, 1, value]);
+  for (const value of [70, 70, 70]) await emit('opz', [0xb0, 1, value]);
+  await emitApp('irig', [0xbf, 91, 0]);
+  await emitApp('irig', [0x91, 60, 127]);
+  await emit('opz', [0xb0, 1, 50]);
   await page.getByRole('img', { name: 'Pad 2 depth 100%' }).waitFor();
-  await emitApp('irig', [0xbf, 92, 30]);
   await page.getByRole('button', { name: 'OP-Z', exact: true }).click();
   const ccCell = page.getByRole('button', { name: 'Channel 1 CC 1', exact: true });
   const cellText = (text, message) => page.waitForFunction((text) =>
@@ -890,7 +978,12 @@ try {
   });
   await cellText('50+30', 'grid shows a positive calculated difference');
   assert.equal(await ccCell.getAttribute('aria-description'), 'Input 50, last calculated output 80');
-  await emitApp('irig', [0xbf, 92, 68]);
+  await emitApp('irig', [0x81, 60, 0]);
+  await emitApp('irig', [0xbf, 91, 127]);
+  for (let count = 0; count < 10; count++) await emit('opz', [0xb0, 1, 44]);
+  await emitApp('irig', [0xbf, 91, 0]);
+  await emitApp('irig', [0x91, 60, 127]);
+  await emit('opz', [0xb0, 1, 50]);
   await cellText('50-30', 'grid shows a negative calculated difference');
   await emit('opz', [0xb0, 1, 10]);
   await cellText('10-10', 'grid reflects clamping in the output difference');
@@ -906,17 +999,16 @@ try {
     if (width <= 375) assert(sizes.scrollable, `CC grid scrolls at ${width}px`);
   }
   await page.setViewportSize({ width: 1536, height: 1024 });
-  await emitApp('irig', [0xbf, 92, 30]);
+  await emitApp('irig', [0x81, 60, 0]);
+  await emitApp('irig', [0xbf, 91, 127]);
+  for (let count = 0; count < 3; count++) await emit('opz', [0xb0, 1, 20]);
+  await emitApp('irig', [0xbf, 91, 0]);
+  await emitApp('irig', [0x91, 60, 127]);
   await emit('opz', [0xb0, 1, 50]);
   await cellText('50', 'zero difference shows only the input');
   const points = await page.locator('.graph polyline.output').getAttribute('points');
   assert(points && points.split(' ').length >= 2, 'graph draws recent output without React renders');
   await page.getByRole('button', { name: 'Scene', exact: true }).click();
-  await emitApp('irig', [0xbf, 95, 114]);
-  await page.getByRole('img', { name: /B unassigned/ }).waitFor();
-  await emitApp('irig', [0xbf, 95, 115]);
-  await emitApp('irig', [0xbf, 93, 127]);
-  await emitApp('irig', [0xbf, 93, 0]);
   await emitApp('irig', [0x81, 60, 0]);
   await emitApp('irig', [0xbf, 96, 0]);
   await page.getByRole('img', { name: 'Pad 2 depth 0%' }).waitFor();
@@ -929,21 +1021,28 @@ try {
   const depthWidth = await fxDepth.locator('i').evaluate((element) => element.getBoundingClientRect().width / element.parentElement.getBoundingClientRect().width);
   assert(Math.abs(depthWidth - 64 / 127) < 0.01, 'scene depth bar reflects the actual blend');
   const faderPosition = await fxCrossfader.locator('.fader i').evaluate((element) => parseFloat(element.style.bottom));
-  assert(Math.abs(faderPosition - 64 / 127 * 100) < 0.01, 'crossfader marker reflects the physical position');
+  assert(Math.abs(faderPosition - 64 / 127 * 100) < 0.01, 'crossfader marker reflects the virtual position');
   assert.deepEqual(await fxCrossfader.locator('.fx-crossfader-end strong').allTextContents(), ['B', 'A'], 'fader ends are labeled top to bottom');
   assert(!((await fxCrossfader.textContent()).includes('127')), 'fader does not show a numeric fraction');
   const fxControls = page.locator('.fx-pad-layout .controller-controls');
   assert.deepEqual(await fxControls.locator('.knob span').allTextContents(), ['1', '2'], 'FX view reuses the iRig knob layout');
-  for (const width of [1536, 900, 375, 320]) {
+  for (const width of [1536, 1100, 900, 561, 560, 375, 320]) {
     await page.setViewportSize({ width, height: 1024 });
     const faderBox = await fxCrossfader.boundingBox();
     const padBox = await page.locator('.fx-pad-layout .drum-grid').boundingBox();
+    const detailsBox = await page.getByLabel('Active FX pad').boundingBox();
     const knobBoxes = await Promise.all((await fxControls.locator('.knob').all()).map((knob) => knob.boundingBox()));
     const pads = page.locator('.fx-pad-layout .drum-card');
     const rowStart = await pads.nth(width <= 560 ? 12 : 8).boundingBox();
     const rowEnd = await pads.nth(width <= 560 ? 14 : 12).boundingBox();
     const track = await fxCrossfader.locator('.fader').boundingBox();
     assert(faderBox.x + faderBox.width <= padBox.x, `crossfader is left of pads at ${width}px`);
+    if (width > 560) assert(detailsBox.x + detailsBox.width <= faderBox.x, `details are left of the controller at ${width}px`);
+    else assert(detailsBox.y + detailsBox.height <= padBox.y, `details stack above the controller at ${width}px`);
+    if (width === 1536) {
+      const card = await pads.first().boundingBox();
+      assert(card.width / card.height <= 1.4, 'FX cards are not excessively wide');
+    }
     assert(knobBoxes[0].y + knobBoxes[0].height < knobBoxes[1].y && knobBoxes[1].y + knobBoxes[1].height < faderBox.y,
       `knobs sit above the fader at ${width}px`);
     assert(Math.abs(faderBox.y - rowStart.y) < 1 && Math.abs(faderBox.y + faderBox.height - rowEnd.y - rowEnd.height) < 1,
@@ -953,7 +1052,67 @@ try {
     assert(layout.scroll <= layout.width, `FX layout fits at ${width}px`);
   }
   await page.setViewportSize({ width: 1536, height: 1024 });
+  await emitApp('irig', [0xbf, 91, 127]);
+  await emit('opz', [0xb0, 1, 60]);
+  await emit('opz', [0xb0, 1, 40]);
+  assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[15].pads[1],
+    { type: 'scene', offsets: [] }, 'removing the last CC retains the scene pad');
+  await emitApp('irig', [0xbf, 91, 0]);
+  await emitApp('irig', [0xbf, 90, 127]);
+  await emitApp('irig', [0xbf, 91, 127]);
+  const beforeRemoval = (await sent('irig')).length;
+  await emitApp('irig', [0x91, 60, 127]);
+  await page.locator('.fx-pad-layout .drum-card').nth(1).getByText('UNASSIGNED').waitFor();
+  assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[15].pads[1], null);
+  const removalLeds = (await sent('irig')).slice(beforeRemoval);
+  for (const message of padLedMessages(1, [0, 0])) {
+    assert(removalLeds.some((bytes) => bytes.join() === message.join()), 'empty pad LED is turned off');
+  }
+  await emitApp('irig', [0x81, 60, 0]);
+  await emitApp('irig', [0xbf, 90, 0]);
+  await emitApp('irig', [0xbf, 91, 0]);
+  await emitApp('irig', [0xbf, 91, 127]);
+  await emitApp('irig', [0x91, 60, 127]);
+  await emitApp('irig', [0x81, 60, 0]);
+  await emit('opz', [0xb0, 1, 40]);
+  await emit('opz', [0xb0, 1, 60]);
+  await emitApp('irig', [0xbf, 91, 0]);
+  await page.getByRole('button', { name: 'Project', exact: true }).click();
+  await page.getByLabel('Kit name').fill('FX Galaxy');
+  await page.getByRole('button', { name: 'Save kit' }).click();
+  assert.equal(await sceneCards.nth(15).locator('.scene-name').textContent(), 'FX Galaxy');
+  assert.equal(await kitLibrary.getByRole('button', { name: 'FX Galaxy', exact: true }).getAttribute('aria-description'), 'Performance FX kit');
+  const fxDownloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download kit FX Galaxy' }).click();
+  const fxChunks = [];
+  for await (const chunk of await (await fxDownloadPromise).createReadStream()) fxChunks.push(chunk);
+  const fxFile = JSON.parse(Buffer.concat(fxChunks).toString());
+  assert.equal(fxFile.kit.type, 'fx');
+  assert.equal(fxFile.kit.pads[1].offsets[0].cc, 1);
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Init kit' }).click();
+  assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[15].name, undefined);
+  page.once('dialog', (dialog) => dialog.accept());
+  await kitLibrary.getByRole('button', { name: 'FX Galaxy', exact: true }).click();
+  assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[15].pads[1].type, 'scene');
+  await dropFiles(kitLibrary, [{ name: 'kit_Renamed FX.json', content: JSON.stringify(fxFile) }]);
+  await kitLibrary.getByRole('button', { name: 'Renamed FX', exact: true }).waitFor();
+  await kitLibrary.locator('.kit-drag').filter({ hasText: 'Renamed FX' }).dragTo(sceneCards.nth(14));
+  assert.equal(await sceneCards.nth(14).locator('.scene-name').textContent(), 'Renamed FX');
+  await page.getByLabel('Project name').fill('FX Collection');
+  await page.getByRole('button', { name: 'Save project' }).click();
+  await page.reload();
+  await page.getByRole('button', { name: 'Project', exact: true }).click();
+  assert.equal(await sceneCards.nth(15).locator('.scene-name').textContent(), 'FX Galaxy');
+  assert.equal(await sceneCards.nth(14).locator('.scene-name').textContent(), 'Renamed FX');
+  page.once('dialog', (dialog) => dialog.accept());
+  await projectLibrary.getByRole('button', { name: 'FX Collection', exact: true }).click();
+  assert.equal(await sceneCards.nth(15).locator('.scene-name').textContent(), 'FX Galaxy',
+    'project snapshots preserve scene names');
+  await emitApp('irig', [0xbf, 96, 64]);
+  await page.getByRole('button', { name: 'Scene', exact: true }).click();
   await page.getByRole('button', { name: 'iRig MIDI', exact: true }).click();
+  await emitApp('irig', [0xbf, 94, 0]);
   await page.getByRole('img', { name: 'Pot 1 position 0' }).waitFor();
   await emitApp('irig', [0xbf, 94, 30]);
   await page.getByRole('img', { name: 'Pot 1 position 30' }).waitFor();
@@ -963,6 +1122,8 @@ try {
   await page.getByRole('button', { name: 'OP-Z', exact: true }).click();
   await page.keyboard.press('Backquote');
   assert.equal(await ledLog.isVisible(), true);
+  assert.equal(await page.locator('#view').evaluate((element) => getComputedStyle(element).marginBottom), '125px',
+    'page content clears the LED log without the footer');
   await page.getByRole('button', { name: 'Scene', exact: true }).click();
   assert.equal(await ledLog.isVisible(), false, 'gutter is hidden on Scene even when enabled');
   await page.keyboard.press('Backquote');
@@ -989,6 +1150,11 @@ try {
   await page.getByRole('button', { name: 'Save project' }).click();
   assert.match(await page.locator('#message').textContent(), /Could not save library: Storage unavailable/);
   assert.equal(await page.getByRole('button', { name: 'Cannot save', exact: true }).count(), 0);
+  await page.getByLabel('Kit name').fill('Cannot save kit');
+  await page.getByRole('button', { name: 'Save kit' }).click();
+  assert.match(await page.locator('#message').textContent(), /Could not save library: Storage unavailable/);
+  assert.equal(JSON.parse(await page.evaluate(() => localStorage.getItem('opz-pads-project-v1'))).scenes[15].name, 'FX Galaxy',
+    'a failed kit save does not rename the scene');
   await page.evaluate(() => {
     window.restoreStorage();
     localStorage.setItem('opz-pads-library-v1', '{"version":99}');
@@ -1023,6 +1189,49 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('opz-pads-library-v1')), null,
     'unsupported v1 libraries are cleared');
   await page.waitForFunction(() => !document.querySelector('[aria-label="Save project"]').disabled);
+  await page.evaluate(() => {
+    const project = JSON.parse(localStorage.getItem('opz-pads-project-v1'));
+    const pads = Array(16).fill(null);
+    pads[0] = { type: 'scene', offsets: [
+      { channel: 1, cc: 3, offset: -3 }, { channel: 0, cc: 9, offset: 0 }, { channel: 0, cc: 2, offset: 12 },
+    ] };
+    pads[1] = { type: 'scene', offsets: [{ channel: 2, cc: 4, offset: -8 }] };
+    pads[2] = { type: 'scene', offsets: [{ channel: 3, cc: 5, offset: 7 }] };
+    pads[3] = { type: 'custom', slot: 0 };
+    pads[4] = { type: 'note', channel: 2, note: 60 };
+    project.scenes[15] = { type: 'fx', pads, a: 0, b: 1 };
+    localStorage.setItem('opz-pads-project-v1', JSON.stringify(project));
+  });
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#enable').textContent === 'MIDI enabled');
+  await emitApp('irig', [0xbf, 96, 0]);
+  await page.getByRole('button', { name: 'Scene', exact: true }).click();
+  const details = page.getByLabel('Active FX pad');
+  await details.getByText('PAD 01').waitFor();
+  assert.equal(await details.getByRole('img', { name: 'Pad 1 position' }).locator('span').count(), 16);
+  assert.equal(await details.getByRole('img', { name: 'Pad 1 position' }).locator('span.selected').count(), 1);
+  assert.equal(await details.getByRole('img', { name: 'Crossfader A', exact: true }).count(), 1);
+  assert.deepEqual(await details.locator('.fx-offsets > *').allTextContents(),
+    ['CHANNEL 1', 'CC 2+12', 'CC 9+0', 'CHANNEL 2', 'CC 3-3']);
+  const sceneCard = page.locator('.fx-pad-layout .drum-card').first();
+  assert.doesNotMatch(await sceneCard.textContent(), /CH|CC|\+12/);
+  assert.doesNotMatch(await page.locator('.fx-pad-layout .drum-card').nth(4).textContent(), /CH/);
+  await emitApp('irig', [0xbf, 96, 110]);
+  await details.getByText('PAD 02').waitFor();
+  assert.equal(await details.getByRole('img', { name: 'Crossfader B', exact: true }).count(), 1);
+  await emitApp('irig', [0x92, 60, 127]);
+  await details.getByText('PAD 03').waitFor();
+  assert.equal(await details.locator('.fx-mini-fader').count(), 0);
+  await emitApp('irig', [0x82, 60, 0]);
+  await details.getByText('PAD 02').waitFor();
+  await emitApp('irig', [0x93, 60, 127]);
+  assert.equal(await details.getByText('PAD 02').count(), 1, 'custom pressure does not select a scene detail');
+  await emitApp('irig', [0x83, 60, 0]);
+  await emitApp('irig', [0xbf, 90, 127]);
+  await emitApp('irig', [0x91, 60, 127]);
+  await emitApp('irig', [0x81, 60, 0]);
+  await emitApp('irig', [0xbf, 90, 0]);
+  await details.getByRole('img', { name: 'Crossfader A and B' }).waitFor();
   await page.evaluate(() => {
     const project = JSON.parse(localStorage.getItem('opz-pads-project-v1'));
     project.version = 1;

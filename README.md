@@ -3,8 +3,8 @@
 This repository contains independently deployable web apps:
 
 - `tape`: browser-based multitrack tape recorder, deployed at `/tape/`.
-- `loop-pad`: 16-slot MIDI sampler, deployed at `/tape/loop-pad/`. See
-  [packages/loop-pad/README.md](packages/loop-pad/README.md).
+- `opz-sampler`: 16-slot MIDI sampler, deployed at `/tape/opz-sampler/`. See
+  [packages/opz-sampler/README.md](packages/opz-sampler/README.md).
 - `opz-pads`: first-pass iRig Pads and OP-Z MIDI controller,
   deployed at `/tape/opz-pads/`. See [packages/opz-pads/README.md](packages/opz-pads/README.md).
 
@@ -14,7 +14,7 @@ Install dependencies once at the repository root:
 npm install
 ```
 
-Run an app locally with `npm run dev:tape`, `npm run dev:loop-pad`, or
+Run an app locally with `npm run dev:tape`, `npm run dev:opz-sampler`, or
 `npm run dev:opz-pads`. Build or lint all apps with `npm run build` or
 `npm run lint`.
 

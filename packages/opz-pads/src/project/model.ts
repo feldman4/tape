@@ -2,11 +2,12 @@ export type DrumChannel = 0 | 1 | 2 | 3 | 12;
 export type DrumPad = { channel: DrumChannel; note: number; velocity: number };
 export type MixerScene = { type: 'mixer'; pads: null[] };
 export type EmptyScene = { type: 'empty'; pads: null[] };
-export type DrumScene = { type: 'drum'; pads: (DrumPad | null)[] };
+export type DrumScene = { type: 'drum'; name?: string; pads: (DrumPad | null)[] };
 export type FxOffset = { channel: number; cc: number; offset: number };
 export type FxPad = { type: 'note'; channel: number; note: number } |
   { type: 'scene'; offsets: FxOffset[] } | { type: 'custom'; slot: number };
-export type FxScene = { type: 'fx'; pads: (FxPad | null)[]; a: number | null; b: number | null };
+export type FxScene = { type: 'fx'; name?: string; pads: (FxPad | null)[]; a: number | null; b: number | null };
+export type Kit = DrumScene | FxScene;
 export type CustomSlot = { channel: number; cc: number; min: number; max: number };
 export type Scene = MixerScene | EmptyScene | DrumScene | FxScene;
 export type EditableSceneType = 'empty' | 'drum' | 'fx';
@@ -37,12 +38,16 @@ function inRange(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
 
+function validName(scene: Record<string, unknown>): boolean {
+  return scene.name === undefined || (typeof scene.name === 'string' && !!scene.name.trim() && scene.name === scene.name.trim());
+}
+
 export function isDrumChannel(value: unknown): value is DrumChannel {
   return inRange(value, 0, 3) || value === 12;
 }
 
 export function validateDrumScene(scene: unknown): scene is DrumScene {
-  return isRecord(scene) && scene.type === 'drum' && Array.isArray(scene.pads) && scene.pads.length === 16 &&
+  return isRecord(scene) && scene.type === 'drum' && validName(scene) && Array.isArray(scene.pads) && scene.pads.length === 16 &&
     scene.pads.every((pad: unknown) => pad === null || (isRecord(pad) && isDrumChannel(pad.channel) &&
       inRange(pad.note, 0, 127) && inRange(pad.velocity, 0, 127)));
 }
@@ -53,8 +58,8 @@ export function validateCustomSlots(value: unknown): value is CustomSlot[] {
     inRange(slot.min, 0, 127) && inRange(slot.max, 0, 127));
 }
 
-function validateFxScene(scene: Record<string, unknown>): boolean {
-  if (!Array.isArray(scene.pads) || scene.pads.length !== 16) return false;
+export function validateFxScene(scene: unknown): scene is FxScene {
+  if (!isRecord(scene) || scene.type !== 'fx' || !validName(scene) || !Array.isArray(scene.pads) || scene.pads.length !== 16) return false;
   const pads: unknown[] = scene.pads;
   const valid = pads.every((pad: unknown) => {
     if (pad === null) return true;
@@ -78,6 +83,10 @@ function validateFxScene(scene: Record<string, unknown>): boolean {
     const pad = pads[index];
     return isRecord(pad) && pad.type === 'scene';
   });
+}
+
+export function validateKit(value: unknown): value is Kit {
+  return validateDrumScene(value) || validateFxScene(value);
 }
 
 export function validateProject(project: unknown): project is Project {

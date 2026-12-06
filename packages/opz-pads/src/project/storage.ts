@@ -1,8 +1,8 @@
-import { validateCustomSlots, validateDrumScene, validateProject } from './model.ts';
-import type { CustomSlot, DrumScene, Project } from './model.ts';
+import { validateCustomSlots, validateKit, validateProject } from './model.ts';
+import type { CustomSlot, Kit, Project } from './model.ts';
 
 type Named<T> = { name: string; value: T };
-export type Library = { version: 2; projects: Named<Project>[]; kits: Named<DrumScene>[] };
+export type Library = { version: 2; projects: Named<Project>[]; kits: Named<Kit>[] };
 
 const projectKey = 'opz-pads-project-v1';
 const libraryKey = 'opz-pads-library-v1';
@@ -55,7 +55,7 @@ export function loadLibrary(): Library {
   const saved = localStorage.getItem(libraryKey);
   const value: unknown = saved === null ? { version: 2, projects: [], kits: [] } : JSON.parse(saved);
   if (!isRecord(value) || value.version !== 2 ||
-    !validEntries(value.projects, validateProject) || !validEntries(value.kits, validateDrumScene)) {
+    !validEntries(value.projects, validateProject) || !validEntries(value.kits, validateKit)) {
     localStorage.removeItem(libraryKey);
     console.warn('Reset invalid or unsupported stored library.');
     return { version: 2, projects: [], kits: [] };
@@ -72,8 +72,8 @@ export function parseProjectFile(value: unknown): Project {
   return value;
 }
 
-export function parseKitFile(value: unknown): DrumScene {
-  if (!isRecord(value) || value.version !== 2 || !validateDrumScene(value.kit)) {
+export function parseKitFile(value: unknown): Kit {
+  if (!isRecord(value) || value.version !== 2 || !validateKit(value.kit)) {
     throw new Error('Invalid or unsupported kit file');
   }
   return value.kit;

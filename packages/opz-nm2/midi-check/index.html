@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NM2 MIDI check</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="eyebrow">OP-Z NM2 / DIAGNOSTICS</p>
+        <h1>NM2 MIDI check</h1>
+        <p>Input-only hardware exploration. No MIDI is sent.</p>
+      </div>
+      <button id="enable">Enable MIDI</button>
+    </header>
+    <section class="connection">
+      <label for="input">MIDI input</label>
+      <select id="input" disabled><option value="">Select an input</option></select>
+      <p id="status" role="status">MIDI access not requested.</p>
+    </section>
+    <div class="columns">
+      <section>
+        <h2>Hardware checks</h2>
+        <p>Use one USB or Bluetooth input at a time. Defaults are a reference, not pass criteria. Check off observations yourself.</p>
+        <ol class="checks">
+          <li><label><input type="checkbox"> Press and release all 18 buttons. Check notes 60-77 on channel 1, release messages and velocity.</label></li>
+          <li><label><input type="checkbox"> Hold multiple buttons, release in different orders, and try C1+C4 and ALT/button in both orders.</label></li>
+          <li><label><input type="checkbox"> Turn both encoders slowly and quickly, both directions, through endpoints and reversals. Compare loop and hard-stop settings.</label></li>
+          <li><label><input type="checkbox"> Tilt X and Y independently and together. Observe center, extremes, jitter, direction and sensitivity.</label></li>
+          <li><label><input type="checkbox"> Test reconnects, USB and Bluetooth separately, and whether both paths duplicate events. Check C1 long-hold sleep behavior.</label></li>
+        </ol>
+        <p class="reference">Factory reference: L ch 1 CC 1, R ch 2 CC 2, X ch 3 CC 74, Y ch 4 CC 75. Configured values can differ. See <a href="../docs/noise-machine-midi.md">MIDI notes</a>.</p>
+      </section>
+      <section>
+        <h2>Observed notes held</h2>
+        <p>Actual received channel and note, not assumed physical positions. Cleared on input change or disconnect.</p>
+        <div id="held" class="held">None</div>
+        <h2>Latest CC values</h2>
+        <p>Each observed channel/CC pair is shown independently.</p>
+        <div id="cc" class="values">None</div>
+      </section>
+    </div>
+    <section>
+      <div class="log-header">
+        <div><h2>Incoming MIDI</h2><p>Newest first. Last 1,000 messages retained; timestamps are event-relative milliseconds.</p></div>
+        <div class="actions"><button id="download" disabled>Download CSV</button><button id="clear">Clear observations</button></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time (ms)</th><th>Raw hex</th><th>Message</th></tr></thead>
+          <tbody id="log"><tr><td colspan="3">No messages received.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

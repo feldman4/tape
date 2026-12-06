@@ -29,14 +29,16 @@ export function LibraryView({ engine, reportError }: { engine: Engine; reportErr
     return () => { activeRef.current = false; };
   }, [reportError]);
 
-  function persist(next: Library): void {
+  function persist(next: Library): boolean {
     try {
       saveLibrary(next);
       libraryRef.current = next;
       setLibrary(next);
       reportError('');
+      return true;
     } catch (error) {
       reportError(`Could not save library: ${errorText(error)}`);
+      return false;
     }
   }
 
@@ -62,11 +64,13 @@ export function LibraryView({ engine, reportError }: { engine: Engine; reportErr
   }
 
   function saveKit(): void {
-    if (!library || current.type !== 'drum') return;
+    if (!library || (current.type !== 'drum' && current.type !== 'fx')) return;
     const name = kitName.trim();
     if (!name) { reportError('Enter a kit name.'); return; }
-    persist({ ...library, kits: [...library.kits.filter((item) => item.name !== name),
-      { name, value: structuredClone(current) }] });
+    const kit = structuredClone({ ...current, name });
+    if (persist({ ...library, kits: [...library.kits.filter((item) => item.name !== name), { name, value: kit }] })) {
+      engine.setKitName(engine.scene, name);
+    }
   }
 
   async function importFiles(files: File[], type: 'project' | 'kit'): Promise<void> {
@@ -135,23 +139,24 @@ export function LibraryView({ engine, reportError }: { engine: Engine; reportErr
         if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault();
       }} onDrop={(event) => dropFiles(event, 'kit')}><h2>KITS</h2>
         <input aria-label="Kit name" value={kitName} onChange={(event) => setKitName(event.currentTarget.value)} />
-        <div className="library-actions"><button aria-label="Save kit" disabled={!library || current.type !== 'drum'} onClick={saveKit}>Save</button>
+        <div className="library-actions"><button aria-label="Save kit" disabled={!library || (current.type !== 'drum' && current.type !== 'fx')} onClick={saveKit}>Save</button>
           <button aria-label="Init kit" disabled={!canLoadKit} onClick={() => {
-            if (confirm('Initialize the current scene as an empty drum kit?')) engine.setKit(engine.scene, newScene('drum'));
+            const type = current.type === 'fx' ? 'fx' : 'drum';
+            if (confirm(`Initialize the current scene as an empty ${type === 'fx' ? 'performance FX' : 'drum'} kit?`)) {
+              engine.setKit(engine.scene, newScene(type));
+            }
           }}>Init</button></div>
         <ul className="library-list">{library?.kits.map((item) => <li key={item.name}>
           <span className="kit-drag" draggable onDragStart={(event) => {
             event.dataTransfer.effectAllowed = 'copy';
-            event.dataTransfer.setData(kitDragType, JSON.stringify(item.value));
-          }}><button disabled={!canLoadKit} onClick={() => {
-            if (confirm('Replace the current scene with this kit?')) engine.setKit(engine.scene, item.value);
-          }}>{item.name}</button></span>
+            event.dataTransfer.setData(kitDragType, JSON.stringify({ name: item.name, kit: item.value }));
+          }}><button disabled={!canLoadKit} aria-description={item.value.type === 'fx' ? 'Performance FX kit' : 'Drum kit'} onClick={() => {
+            if (confirm('Replace the current scene with this kit?')) engine.setKit(engine.scene, item.value, item.name);
+          }}><span aria-hidden="true">{item.value.type === 'fx' ? '✦' : '∿'} </span>{item.name}</button></span>
           <button aria-label={`Download kit ${item.name}`} title="Download" onClick={() =>
             download({ version: 2, kit: item.value }, filename('kit', item.name))}><DownloadIcon /></button>
           <button aria-label={`Delete kit ${item.name}`} onClick={() => {
-            if (confirm(`Delete kit "${item.name}" from the library?`)) {
-              persist({ ...library, kits: library.kits.filter((entry) => entry.name !== item.name) });
-            }
+            persist({ ...library, kits: library.kits.filter((entry) => entry.name !== item.name) });
           }}>×</button></li>)}</ul>
       </section>
   </aside>;

@@ -287,7 +287,6 @@ export default function App() {
   }
 
   function changeSceneType(index: number, type: EditableSceneType): void {
-    if (engine.project.scenes[index].type !== 'empty' && !confirm('Replace this scene and its assignments?')) return;
     engine.setType(index, type);
   }
 
@@ -355,7 +354,7 @@ export default function App() {
           .map((port) => <option key={port.id} value={port.id}>{port.name || port.id}</option>)}
       </select></label>)}
     </section>
-    <p id="message" role="status">{message}</p><main id="view">
+    <p id="message" role="status">{message}</p><main id="view" className={showLedLog && tab !== 'scene' && tab !== 'project' ? 'with-led-log' : ''}>
       {tab === 'irig-midi' ? <div className="irig-layout">
         <div><ControllerView engine={engine} controller={checkController} />
           <p className="irig-led-note">Pad colors show the last scene state, not LED test or color explorer output.</p></div>
@@ -369,7 +368,6 @@ export default function App() {
               : <div className="empty-state"><h2>EMPTY SCENE</h2><p>Configure this scene in Project.</p></div>
             : <DiagnosticsView engine={engine} selectedCell={selectedCell} onSelect={selectCell} />}
     </main>
-    <footer className={showLedLog && tab !== 'scene' && tab !== 'project' ? 'with-led-log' : ''}>See the manual for setup and limitations.</footer>
     <aside className="led-log" aria-label="Pad LED output log" hidden={!showLedLog || tab === 'scene' || tab === 'project'}>
       <strong>PAD LED OUTPUT · LAST 100 MESSAGES</strong>
       <div role="log" aria-live="off">{ledLog.length === 0 ? 'No pad LED messages yet.' : [...ledLog].reverse().map((entry, index) =>

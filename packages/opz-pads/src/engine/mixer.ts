@@ -18,13 +18,15 @@ export class MixerHandler implements SceneHandler<MixerScene> {
   private readonly faderScales: number[] = Array(16).fill(127);
   private readonly send: Send;
   private readonly changed: () => void;
+  private readonly effectValue: (channel: number, cc: number, value: number) => number;
   private display: 'level' | 'pan' | null = null;
   private heldPotDisplay = false;
   private displayTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(send: Send, changed: () => void) {
+  constructor(send: Send, changed: () => void, effectValue: (channel: number, cc: number, value: number) => number) {
     this.send = send;
     this.changed = changed;
+    this.effectValue = effectValue;
   }
 
   reset(): void {
@@ -87,22 +89,22 @@ export class MixerHandler implements SceneHandler<MixerScene> {
         if (control === IRIG_MIDI.cc.pot2) {
           if (this.pans[index] !== value && this.send('opz', [0xb0 + index, 15, value])) {
             this.pans[index] = value;
-            this.send('iac', [0xb0 + index, 15, value]);
+            this.send('iac', [0xb0 + index, 15, this.effectValue(index, 15, value)]);
           }
         } else if (control === IRIG_MIDI.cc.pot1) {
           if (this.baseLevels[index] !== value && this.send('opz', [0xb0 + index, 16, value])) {
             this.baseLevels[index] = value;
             this.levels[index] = this.scaledLevel(index, value);
-            this.send('iac', [0xb0 + index, 16, this.levels[index]]);
+            this.send('iac', [0xb0 + index, 16, this.scaledLevel(index, this.effectValue(index, 16, value))]);
           }
         } else {
           const base = this.baseLevels[index];
           if (base === null) return;
           if (this.faderScales[index] === value) return;
-          const level = clamp(base * value / 127);
+          const level = clamp(this.effectValue(index, 16, base) * value / 127);
           if (this.send('iac', [0xb0 + index, 16, level])) {
             this.faderScales[index] = value;
-            this.levels[index] = level;
+            this.levels[index] = clamp(base * value / 127);
           }
         }
       });

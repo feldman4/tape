@@ -41,7 +41,7 @@ function fxSetup(pads = [], a = null, b = null) {
   return { engine, sent, saved };
 }
 
-test('FX learns notes while stopped and toggles an offset with a bidirectional gesture', () => {
+test('FX learns notes while stopped but pad-held CC gestures do not edit scenes', () => {
   const { engine, sent, saved } = fxSetup();
   appIrig(engine, [0x90, 60, 100]);
   engine.opz([0x92, 48, 100], 0);
@@ -52,21 +52,205 @@ test('FX learns notes while stopped and toggles an offset with a bidirectional g
   appIrig(engine, [0x80, 60, 0]);
   appIrig(engine, [0x90, 60, 100]);
   engine.opz([0xb2, 3, 60], 10);
-  engine.opz([0xb2, 3, 70], 20);
+  engine.opz([0xb2, 3, 50], 20);
   engine.opz([0xb2, 3, 65], 30);
-  assert.deepEqual(engine.project.scenes[1].pads[0], { type: 'scene', offsets: [{ channel: 2, cc: 3, offset: 0 }] });
-  assert(sent.some(({ destination, bytes }) => destination === 'opz' && bytes[0] === 0x82 && bytes[1] === 48));
   appIrig(engine, [0xb1, 92, 10]);
-  assert.equal(engine.outputValues[2][2], 75, 'editing applies at full depth');
-  appIrig(engine, [0xb1, 93, 127]);
-  appIrig(engine, [0xb1, 93, 0]);
-  appIrig(engine, [0xd0, 0]);
-  assert.equal(engine.outputValues[2][2], 65, 'pressure controls the finalized scene');
-  engine.opz([0xb2, 3, 60], 40);
-  engine.opz([0xb2, 3, 70], 50);
-  engine.opz([0xb2, 3, 65], 60);
-  assert.deepEqual(engine.project.scenes[1].pads[0].offsets, []);
-  assert(saved.length >= 3);
+  assert.deepEqual(engine.project.scenes[1].pads[0], { type: 'note', channel: 2, note: 48 });
+  appIrig(engine, [0x80, 60, 0]);
+  assert(sent.some(({ destination, bytes }) => destination === 'opz' && bytes[0] === 0x82 && bytes[1] === 48));
+  assert(saved.length >= 2);
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX keeps the scene pad and crossfader references after removing its last parameter', () => {
+  const { engine, saved } = fxSetup([
+    { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 10 }, { channel: 0, cc: 2, offset: 0 }] },
+  ], 0, 0);
+  engine.opz([0xb0, 1, 50], 0);
+  engine.opz([0xb0, 2, 50], 1);
+  appIrig(engine, [0xb0, 90, 127], 2);
+  engine.opz([0xb0, 1, 60], 1000);
+  engine.opz([0xb0, 1, 40], 1001);
+  const scene = engine.project.scenes[1];
+  assert.deepEqual(scene.pads[0].offsets, [{ channel: 0, cc: 2, offset: 0 }]);
+  assert.equal(scene.a, 0);
+  assert.equal(scene.b, 0);
+  appIrig(engine, [0xb0, 90, 0], 1002);
+  appIrig(engine, [0xb0, 90, 127], 1003);
+  engine.opz([0xb0, 2, 60], 1004);
+  engine.opz([0xb0, 2, 40], 1005);
+  assert.deepEqual(scene.pads[0], { type: 'scene', offsets: [] });
+  assert.equal(scene.a, 0);
+  assert.equal(scene.b, 0);
+  assert.deepEqual(saved.at(-1).scenes[1].pads[0], { type: 'scene', offsets: [] });
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('loading or restoring a project and loading a kit preserves empty FX pads and assignments', () => {
+  for (const method of ['setProject', 'restoreProject']) {
+    const saved = [];
+    const engine = new Engine({ send: () => true, changed: () => {}, save: (project) => saved.push(structuredClone(project)) });
+    const project = newProject();
+    project.scenes[1] = { type: 'fx', pads: Array(16).fill(null), a: 0, b: 0 };
+    project.scenes[1].pads[0] = { type: 'scene', offsets: [] };
+    project.scenes[1].pads[1] = { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 0 }] };
+    engine[method](project);
+    assert.deepEqual(engine.project.scenes[1].pads[0], { type: 'scene', offsets: [] });
+    assert.equal(engine.project.scenes[1].a, 0);
+    assert.equal(engine.project.scenes[1].b, 0);
+    assert.equal(engine.project.scenes[1].pads[1].offsets.length, 1);
+    engine.setKit(2, project.scenes[1]);
+    assert.deepEqual(saved.at(-1).scenes[2].pads[0], { type: 'scene', offsets: [] });
+    assert.equal(saved.at(-1).scenes[2].a, 0);
+    engine.selectScene(1);
+    assert.notDeepEqual(engine.leds()[0], [0, 0]);
+    engine.releaseAll();
+  }
+});
+
+test('FX button gestures add and remove CCs and lock OP-Z values while editing', () => {
+  const { engine, sent } = fxSetup([{ type: 'scene', offsets: [] }], 0);
+  engine.opz([0xb0, 1, 50], 0);
+  appIrig(engine, [0xb0, 90, 127], 1);
+  engine.opz([0xb0, 1, 60], 2);
+  engine.opz([0xb0, 1, 40], 3);
+  assert.deepEqual(engine.project.scenes[1].pads[0].offsets, [], 'removing an absent CC is a no-op');
+  engine.opz([0xb0, 1, 40], 4);
+  engine.opz([0xb0, 1, 60], 5);
+  assert.deepEqual(engine.project.scenes[1].pads[0].offsets, [{ channel: 0, cc: 1, offset: 0 }]);
+  engine.opz([0xb0, 1, 65], 1020);
+  engine.opz([0xb0, 1, 64], 1021);
+  assert.equal(engine.project.scenes[1].pads[0].offsets[0].offset, 9, 'same-direction movements accumulate despite different step sizes');
+  engine.opz([0xb0, 1, 55], 1022);
+  assert.equal(engine.project.scenes[1].pads[0].offsets[0].offset, 4, 'a reversal after the window edits rather than removes');
+  appIrig(engine, [0xb0, 90, 0], 1023);
+  appIrig(engine, [0xb0, 90, 127], 1024);
+  engine.opz([0xb0, 1, 65], 1025);
+  engine.opz([0xb0, 1, 55], 1026);
+  assert.deepEqual(engine.project.scenes[1].pads[0].offsets, [], 'up then down within the button window removes');
+  assert(sent.filter(({ destination, bytes }) => destination === 'opz' && bytes[1] === 1).every(({ bytes }) => bytes[2] === 60));
+  assert.deepEqual(engine.project.scenes[1].pads[0], { type: 'scene', offsets: [] });
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX passes unassigned channel CCs through without restoring or editing other channels', () => {
+  const { engine, sent } = fxSetup([{ type: 'scene', offsets: [{ channel: 2, cc: 3, offset: 10 }] }], null, 0);
+  engine.opz([0xb0, 3, 36], 0);
+  engine.opz([0xb2, 3, 84], 0);
+  appIrig(engine, [0xb0, 91, 127], 1);
+  sent.length = 0;
+  for (const [time, value] of [[2, 77], [3, 36], [1002, 77], [1003, 36]]) {
+    engine.opz([0xb0, 3, value], time);
+  }
+  assert.deepEqual(sent.filter(({ destination }) => destination === 'opz'), [], 'unassigned CCs never send restoration');
+  assert.deepEqual(sent.filter(({ destination }) => destination === 'iac').map(({ bytes }) => bytes),
+    [[0xb0, 3, 77], [0xb0, 3, 36], [0xb0, 3, 77], [0xb0, 3, 36]], 'unassigned values pass through');
+  assert.deepEqual(engine.project.scenes[1].pads[0].offsets, [{ channel: 2, cc: 3, offset: 10 }]);
+  assert.equal(engine.values[0][2], 36);
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX locks the final add gesture value only after adding the CC', () => {
+  const { engine, sent } = fxSetup([{ type: 'scene', offsets: [] }], 0);
+  engine.opz([0xb0, 1, 50], 0);
+  appIrig(engine, [0xb0, 90, 127], 1);
+  sent.length = 0;
+  engine.opz([0xb0, 1, 40], 2);
+  engine.opz([0xb0, 1, 60], 3);
+  assert.deepEqual(sent.filter(({ destination }) => destination === 'opz'), [], 'the add gesture sends nothing to OP-Z');
+  assert.deepEqual(sent.filter(({ destination }) => destination === 'iac').map(({ bytes }) => bytes),
+    [[0xb0, 1, 40], [0xb0, 1, 60]], 'the add gesture forwards its real values');
+  assert.equal(engine.values[0][0], 60);
+  engine.opz([0xb0, 1, 70], 4);
+  assert.deepEqual(sent.filter(({ destination }) => destination === 'opz').map(({ bytes }) => bytes), [[0xb0, 1, 60]]);
+  assert.equal(engine.project.scenes[1].pads[0].offsets[0].offset, 10);
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX gestures use a one-second window from each button press', () => {
+  const { engine } = fxSetup([{ type: 'scene', offsets: [] }, { type: 'scene', offsets: [] }], 0, 1);
+  engine.opz([0xb0, 1, 50], 0);
+  engine.opz([0xb0, 1, 51], 99);
+  appIrig(engine, [0xb0, 90, 127], 100);
+  engine.opz([0xb0, 1, 40], 101);
+  engine.opz([0xb0, 1, 60], 1100);
+  const offsets = engine.project.scenes[1].pads[0].offsets;
+  assert.equal(offsets.length, 1, 'recent CC activity and a 999 ms reversal do not prevent adding at the deadline');
+  engine.opz([0xb0, 1, 60], 1101);
+  engine.opz([0xb0, 1, 40], 1102);
+  assert.equal(offsets.length, 1, 'a reversal after the deadline edits rather than removes');
+  appIrig(engine, [0xb0, 90, 0], 1103);
+  appIrig(engine, [0xb0, 90, 127], 1104);
+  engine.opz([0xb0, 1, 70], 1105);
+  engine.opz([0xb0, 1, 40], 2104);
+  assert.deepEqual(offsets, [], 'a removal at the deadline succeeds after repressing the button');
+  appIrig(engine, [0xb0, 90, 0], 2105);
+  appIrig(engine, [0xb0, 91, 127], 2106);
+  engine.opz([0xb0, 1, 40], 3106);
+  engine.opz([0xb0, 1, 60], 3107);
+  assert.deepEqual(engine.project.scenes[1].pads[1].offsets, [], 'a reversal at 1001 ms cannot add to B');
+  appIrig(engine, [0xb0, 91, 0], 3108);
+  appIrig(engine, [0xb0, 91, 127], 3109);
+  engine.opz([0xb0, 1, 40], 3110);
+  engine.opz([0xb0, 1, 70], 3111);
+  assert.equal(engine.project.scenes[1].pads[1].offsets.length, 1, 'repressing B starts a new window');
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX permits only one add or remove per button press across CCs', () => {
+  const { engine } = fxSetup([{ type: 'scene', offsets: [{ channel: 0, cc: 2, offset: 0 }] }], 0);
+  engine.opz([0xb0, 1, 50], 0);
+  engine.opz([0xb0, 2, 50], 0);
+  appIrig(engine, [0xb0, 90, 127], 1);
+  engine.opz([0xb0, 1, 40], 2);
+  engine.opz([0xb0, 1, 60], 3);
+  engine.opz([0xb0, 1, 70], 4);
+  engine.opz([0xb0, 1, 50], 5);
+  engine.opz([0xb0, 2, 60], 6);
+  engine.opz([0xb0, 2, 40], 7);
+  const offsets = engine.project.scenes[1].pads[0].offsets;
+  assert.deepEqual(offsets.map((offset) => offset.cc), [2, 1], 'neither the added CC nor another CC is removed');
+  appIrig(engine, [0xb0, 90, 0], 8);
+  appIrig(engine, [0xb0, 90, 127], 9);
+  engine.opz([0xb0, 1, 70], 10);
+  engine.opz([0xb0, 1, 50], 11);
+  assert.deepEqual(offsets.map((offset) => offset.cc), [2], 'repressing allows another removal');
+  engine.opz([0xb0, 1, 50], 12);
+  engine.opz([0xb0, 1, 70], 13);
+  assert.deepEqual(offsets.map((offset) => offset.cc), [2], 'a removal also consumes the button press');
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX ignores restored baseline feedback while editing and recognizing gestures', () => {
+  const { engine, sent } = fxSetup([{ type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 10 }] }], 0);
+  engine.opz([0xb0, 1, 50], 0);
+  engine.opz([0xb0, 2, 50], 0);
+  appIrig(engine, [0xb0, 90, 127], 1);
+  engine.opz([0xb0, 1, 53], 10);
+  engine.opz([0xb0, 1, 50], 11);
+  engine.opz([0xb0, 1, 54], 12);
+  engine.opz([0xb0, 1, 50], 13);
+  const offsets = engine.project.scenes[1].pads[0].offsets;
+  assert.deepEqual(offsets, [{ channel: 0, cc: 1, offset: 17 }], 'restoration feedback does not remove or reset the offset');
+  engine.opz([0xb0, 2, 48], 14);
+  engine.opz([0xb0, 2, 50], 15);
+  assert.equal(offsets.length, 1, 'restoration feedback does not add an unassigned CC');
+  engine.opz([0xb0, 2, 52], 16);
+  assert.deepEqual(offsets[1], { channel: 0, cc: 2, offset: 0 }, 'opposite movement still adds the CC');
+  appIrig(engine, [0xb0, 90, 0], 17);
+  appIrig(engine, [0xb0, 90, 127], 18);
+  engine.opz([0xb0, 1, 54], 19);
+  engine.opz([0xb0, 1, 50], 20);
+  engine.opz([0xb0, 1, 47], 21);
+  assert.equal(offsets.some((offset) => offset.cc === 1), false, 'opposite movement still removes the CC');
+  assert(sent.filter(({ destination }) => destination === 'opz').every(({ bytes }) => bytes[2] === 50));
   engine.releaseAll();
   engine.cancelReleaseLedRefreshes();
 });
@@ -96,10 +280,85 @@ test('FX crossfades offsets, blends the latest held scene, restores bases and wa
   appIrig(engine, [0x81, 60, 0]);
   assert.equal(engine.outputValues[0][0], 110);
   engine.selectScene(0);
-  assert.equal(engine.outputValues[0][0], 100);
-  assert.equal(engine.outputValues[0][1], 50);
+  assert.equal(engine.outputValues[0][0], 110);
+  assert.equal(engine.outputValues[0][1], 60);
   assert.equal(sent.filter(({ destination, bytes }) => destination === 'opz' && (bytes[0] & 0xf0) === 0xb0).length, 0);
   engine.cancelReleaseLedRefreshes();
+});
+
+test('FX crossfade persists through non-FX scenes and applies before mixer scaling', () => {
+  const { engine, sent } = fxSetup([
+    { type: 'scene', offsets: [
+      { channel: 0, cc: 1, offset: 20 }, { channel: 0, cc: 15, offset: 10 },
+      { channel: 0, cc: 16, offset: 20 },
+    ] },
+    { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 40 }] },
+  ], null, 0);
+  const project = engine.project;
+  project.scenes[2] = { type: 'drum', pads: Array(16).fill(null) };
+  project.scenes[2].pads[0] = { channel: 0, note: 36, velocity: 127 };
+  project.scenes[3] = { type: 'fx', pads: Array(16).fill(null), a: null, b: 0 };
+  project.scenes[3].pads[0] = { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: -10 }] };
+  const lastIac = (cc) => sent.filter(({ destination, bytes }) =>
+    destination === 'iac' && bytes[0] === 0xb0 && bytes[1] === cc).at(-1)?.bytes[2];
+  engine.opz([0xb0, 1, 50]);
+  engine.opz([0xb0, 15, 50]);
+  engine.opz([0xb0, 16, 50]);
+  assert.equal(lastIac(1), 70);
+  appIrig(engine, [0x91, 60, 127]);
+  assert.equal(lastIac(1), 90, 'held scene pad overrides the crossfade');
+  engine.selectScene(0);
+  assert.equal(lastIac(1), 70, 'leaving FX releases the held pad but keeps the crossfade');
+  engine.opz([0xb0, 1, 60]);
+  assert.equal(lastIac(1), 80, 'incoming MIDI remains affected in the mixer');
+  appIrig(engine, [0x90, 60, 127]);
+  appIrig(engine, [0xb0, 95, 80]);
+  assert.equal(lastIac(15), 90, 'mixer pan changes retain the FX offset');
+  appIrig(engine, [0xb0, 94, 80]);
+  assert.equal(lastIac(16), 100, 'mixer level changes retain the FX offset');
+  appIrig(engine, [0xb0, 96, 64]);
+  assert.equal(lastIac(16), 50, 'mixer fader scales the offset level');
+  appIrig(engine, [0x80, 60, 0]);
+  engine.selectScene(2);
+  appIrig(engine, [0x90, 60, 127]);
+  appIrig(engine, [0xb2, 94, 40]);
+  assert.equal(lastIac(1), 60, 'drum parameter changes retain the FX offset');
+  appIrig(engine, [0xb2, 91, 127]);
+  appIrig(engine, [0xb2, 93, 127]);
+  appIrig(engine, [0xb2, 92, 1]);
+  assert.equal(lastIac(16), 51, 'drum level changes apply the offset before mixer scaling');
+  engine.opz([0xb0, 16, 50]);
+  assert.equal(lastIac(16), 35, 'incoming level changes in a drum scene keep FX and mixer scaling');
+  engine.selectScene(4);
+  engine.opz([0xb0, 1, 50]);
+  assert.equal(lastIac(1), 70, 'the crossfade also persists in an empty scene');
+  engine.setType(4, 'drum');
+  engine.setKit(4, { type: 'drum', pads: Array(16).fill(null) });
+  engine.opz([0xb0, 1, 50]);
+  assert.equal(lastIac(1), 70, 'changing the current non-FX kit preserves the crossfade');
+  engine.selectScene(3);
+  appIrig(engine, [0xb3, 96, 127]);
+  assert.equal(lastIac(1), 40, 'the next FX scene replaces the prior crossfade');
+  assert.equal(lastIac(15), 80, 'parameters absent from the new FX scene return to base');
+  assert.equal(lastIac(16), 25, 'restored level retains mixer scaling');
+  engine.selectScene(0);
+  engine.opz([0xb0, 1, 60]);
+  assert.equal(lastIac(1), 50, 'the new FX crossfade persists in the mixer');
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('replacing a non-current source FX scene clears its persistent crossfade', () => {
+  for (const replace of ['setType', 'setKit']) {
+    const { engine } = fxSetup([{ type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 20 }] }], null, 0);
+    engine.opz([0xb0, 1, 50]);
+    engine.selectScene(0);
+    assert.equal(engine.outputValues[0][0], 70);
+    if (replace === 'setType') engine.setType(1, 'empty');
+    else engine.setKit(1, { type: 'drum', pads: Array(16).fill(null) });
+    assert.equal(engine.outputValues[0][0], 50);
+    engine.cancelReleaseLedRefreshes();
+  }
 });
 
 test('FX base follows successful OP-Z commands but diagnostics retain the observed input', () => {
@@ -172,10 +431,81 @@ test('FX custom slots send pressure values only to Ableton and restore observed 
   assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[0] === 0xb4).at(-1).bytes, [0xb4, 70, 100]);
   appIrig(engine, [0xd0, 127]);
   assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[0] === 0xb4).at(-1).bytes, [0xb4, 70, 20]);
+  sent.length = 0;
   appIrig(engine, [0x80, 60, 0]);
-  assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[0] === 0xb4).at(-1).bytes, [0xb4, 70, 50]);
+  assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[0] === 0xb4).map(({ bytes }) => bytes),
+    [[0xb4, 70, 100], [0xb4, 70, 50]], 'note-off sends the first value even for a reversed range before restoring the base');
   assert.equal(sent.filter(({ destination, bytes }) => destination === 'opz' && bytes[0] === 0xb4).length, 0);
   assert.throws(() => engine.setCustomSlots([]), /Invalid/);
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX custom note-off always sends the minimum before restoring scene offsets', () => {
+  const { engine, sent } = fxSetup([
+    { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 20 }] },
+    { type: 'custom', slot: 0 },
+  ], null, 0);
+  const slots = structuredClone(engine.customSlots);
+  slots[0] = { channel: 0, cc: 1, min: 0, max: 127 };
+  engine.setCustomSlots(slots);
+  engine.opz([0xb0, 1, 50]);
+  appIrig(engine, [0x91, 60, 127]);
+  appIrig(engine, [0xd1, 0]);
+  sent.length = 0;
+  appIrig(engine, [0x81, 60, 0]);
+  appIrig(engine, [0x81, 60, 0]);
+  assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[1] === 1).map(({ bytes }) => bytes),
+    [[0xb0, 1, 0], [0xb0, 1, 70], [0xb0, 1, 0], [0xb0, 1, 70]],
+    'every note-off sends the minimum, even after zero pressure or a duplicate note-off');
+  assert.equal(engine.outputValues[0][0], 70, 'scene offset is restored after each note-off');
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX custom note-off restores other held pads and releases held slots on scene change', () => {
+  const { engine, sent } = fxSetup([{ type: 'custom', slot: 0 }, { type: 'custom', slot: 1 }]);
+  const slots = structuredClone(engine.customSlots);
+  slots[0] = { channel: 0, cc: 3, min: 7, max: 100 };
+  slots[1] = { channel: 0, cc: 3, min: 12, max: 80 };
+  engine.setCustomSlots(slots);
+  engine.opz([0xb0, 3, 50]);
+  appIrig(engine, [0x90, 60, 127]);
+  appIrig(engine, [0x91, 60, 127]);
+  sent.length = 0;
+  appIrig(engine, [0x80, 60, 0]);
+  appIrig(engine, [0x81, 60, 0]);
+  assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[1] === 3).map(({ bytes }) => bytes),
+    [[0xb0, 3, 7], [0xb0, 3, 80], [0xb0, 3, 12], [0xb0, 3, 50]]);
+  appIrig(engine, [0x90, 60, 127]);
+  sent.length = 0;
+  engine.selectScene(0);
+  assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[1] === 3).map(({ bytes }) => bytes),
+    [[0xb0, 3, 7], [0xb0, 3, 50]], 'leaving the scene releases an active custom slot');
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX custom note-off sends the exact minimum even for scaled CC 16 and unknown bases', () => {
+  const { engine, sent } = fxSetup([{ type: 'custom', slot: 0 }, { type: 'custom', slot: 1 }]);
+  const slots = structuredClone(engine.customSlots);
+  slots[0] = { channel: 0, cc: 16, min: 100, max: 20 };
+  slots[1] = { channel: 0, cc: 70, min: 0, max: 127 };
+  engine.setCustomSlots(slots);
+  engine.selectScene(0);
+  engine.opz([0xb0, 16, 80]);
+  appIrig(engine, [0x90, 60, 127]);
+  appIrig(engine, [0xb0, 96, 64]);
+  appIrig(engine, [0x80, 60, 0]);
+  engine.selectScene(1);
+  appIrig(engine, [0x90, 60, 127]);
+  sent.length = 0;
+  appIrig(engine, [0x80, 60, 0]);
+  assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[1] === 16).map(({ bytes }) => bytes),
+    [[0xb0, 16, 100], [0xb0, 16, 40]], 'the release is unscaled before restoring the scaled base');
+  appIrig(engine, [0x91, 60, 127]);
+  sent.length = 0;
+  appIrig(engine, [0x81, 60, 0]);
+  assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'iac' && bytes[1] === 70).map(({ bytes }) => bytes),
+    [[0xb0, 70, 0]], 'an unknown base does not prevent the minimum from being sent');
   engine.cancelReleaseLedRefreshes();
 });
 
@@ -188,10 +518,10 @@ test('FX assigns and clears crossfade sides and custom pads override scene value
   slots[0] = { channel: 0, cc: 1, min: 0, max: 127 };
   engine.setCustomSlots(slots);
   engine.opz([0xb0, 1, 50]);
-  appIrig(engine, [0xb1, 95, 30]);
+  appIrig(engine, [0xb0, 90, 127]);
   appIrig(engine, [0x90, 60, 127]);
-  appIrig(engine, [0xb1, 95, 15]);
   appIrig(engine, [0x80, 60, 0]);
+  appIrig(engine, [0xb0, 90, 0]);
   appIrig(engine, [0xb1, 96, 0]);
   assert.equal(engine.project.scenes[1].a, 0);
   assert.equal(engine.outputValues[0][0], 70);
@@ -199,57 +529,292 @@ test('FX assigns and clears crossfade sides and custom pads override scene value
   assert.equal(engine.outputValues[0][0], 127);
   appIrig(engine, [0x81, 60, 0]);
   assert.equal(engine.outputValues[0][0], 70);
-  appIrig(engine, [0xb1, 95, 0]);
+  appIrig(engine, [0x90, 60, 127]);
+  appIrig(engine, [0xb0, 90, 127]);
+  appIrig(engine, [0xb0, 90, 0]);
+  appIrig(engine, [0x80, 60, 0]);
   assert.equal(engine.project.scenes[1].a, null);
   assert.equal(engine.outputValues[0][0], 50);
   assert.equal(sent.filter(({ destination, bytes }) => destination === 'opz' && (bytes[0] & 0xf0) === 0xb0).length, 0);
   engine.cancelReleaseLedRefreshes();
 });
 
-test('FX pot 2 requires 15 continuous steps in the selected direction and resets at pad changes', () => {
+test('FX selects blank or scene pads using either button order and shows selection LEDs', () => {
   const { engine, saved } = fxSetup([
-    { type: 'scene', offsets: [] }, { type: 'scene', offsets: [] },
+    { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 10 }] },
+    { type: 'scene', offsets: [{ channel: 0, cc: 2, offset: -10 }] },
+    { type: 'scene', offsets: [] }, { type: 'note', channel: 0, note: 60 },
   ]);
   const scene = engine.project.scenes[1];
+  appIrig(engine, [0xb0, 90, 127]);
+  assert.deepEqual(engine.leds().slice(0, 5), [[0, 20], [0, 20], [0, 0], [0, 0], [0, 0]]);
+  appIrig(engine, [0x92, 60, 100]);
+  assert.equal(scene.a, 2, 'empty scene pads are selectable');
+  assert.deepEqual(engine.leds()[2], [0, 127], 'a selected empty scene pad is bright');
+  appIrig(engine, [0x82, 60, 0]);
   appIrig(engine, [0x90, 60, 100]);
-  appIrig(engine, [0xb1, 95, 100]);
-  assert.equal(scene.a, null, 'first unknown position is only a baseline');
-  appIrig(engine, [0xb1, 95, 93]);
-  appIrig(engine, [0xb1, 95, 86]);
-  assert.equal(scene.a, null, '14 steps are insufficient');
-  appIrig(engine, [0xb1, 95, 85]);
-  assert.equal(scene.a, 0, '15 leftward steps assign A even above the midpoint');
-  appIrig(engine, [0xb1, 95, 95]);
-  appIrig(engine, [0xb1, 95, 88]);
-  appIrig(engine, [0xb1, 95, 100]);
-  assert.equal(scene.b, null, 'reversal resets accumulated motion');
-  appIrig(engine, [0xb1, 95, 103]);
-  assert.equal(scene.b, 0, '15 rightward steps assign B');
-  appIrig(engine, [0xb1, 95, 110]);
-  appIrig(engine, [0x91, 60, 100]);
-  appIrig(engine, [0xb1, 95, 117]);
-  assert.equal(scene.b, 0, 'movement does not carry over to another held pad');
-  appIrig(engine, [0xb1, 95, 125]);
-  assert.equal(scene.b, 1);
-  appIrig(engine, [0x81, 60, 0]);
-  appIrig(engine, [0xb1, 95, 110]);
-  assert.equal(scene.a, 0, 'releasing a pad switches gesture target to the remaining held pad');
+  assert.equal(scene.a, 0);
+  assert.deepEqual(engine.leds().slice(0, 2), [[0, 127], [0, 20]]);
   appIrig(engine, [0x80, 60, 0]);
-  const count = saved.length;
-  appIrig(engine, [0xb1, 95, 96]);
-  assert.equal(scene.a, 0, '14 unheld steps do not clear A');
-  assert.equal(saved.length, count);
-  appIrig(engine, [0xb1, 95, 95]);
-  assert.equal(scene.a, null);
-  appIrig(engine, [0xb1, 95, 109]);
+  appIrig(engine, [0xb0, 90, 0]);
+  appIrig(engine, [0x91, 60, 100]);
+  appIrig(engine, [0xb0, 91, 127]);
   assert.equal(scene.b, 1);
-  appIrig(engine, [0xb1, 95, 110]);
-  assert.equal(scene.b, null);
+  appIrig(engine, [0xb0, 91, 127]);
+  assert.equal(scene.b, 1, 'duplicate button messages do not toggle the assignment');
+  assert.deepEqual(engine.leds().slice(0, 2), [[20, 0], [127, 0]]);
+  appIrig(engine, [0xb0, 91, 0]);
+  appIrig(engine, [0x81, 60, 0]);
+  const count = saved.length;
+  appIrig(engine, [0xb1, 95, 0]);
+  appIrig(engine, [0xb1, 95, 127]);
+  assert.equal(scene.a, 0, 'pots do not select or clear');
+  assert.equal(saved.length, count);
+  appIrig(engine, [0xb0, 90, 127]);
+  appIrig(engine, [0x90, 60, 100]);
+  assert.equal(scene.a, null);
+  appIrig(engine, [0x80, 60, 0]);
+  appIrig(engine, [0x94, 60, 100]);
+  assert.deepEqual(scene.pads[4], { type: 'scene', offsets: [] });
+  assert.equal(scene.a, 4, 'selecting an unassigned pad creates a scene pad');
+  assert.deepEqual(engine.leds()[4], [0, 127]);
+  appIrig(engine, [0xb0, 90, 0]);
+  appIrig(engine, [0xb0, 91, 127]);
+  assert.equal(scene.b, 4, 'a pad selected button-first remains selectable after changing buttons');
+  assert.deepEqual(engine.leds()[4], [127, 0]);
+  appIrig(engine, [0xb0, 91, 0]);
+  appIrig(engine, [0x84, 60, 0]);
+  appIrig(engine, [0x95, 60, 100]);
+  appIrig(engine, [0xb0, 91, 127]);
+  assert.deepEqual(scene.pads[5], { type: 'scene', offsets: [] });
+  assert.equal(scene.b, 5, 'pad-first selection creates a scene pad too');
   engine.cancelReleaseLedRefreshes();
   engine.releaseAll();
 });
 
-test('FX depth reflects crossfade, pressure, latest held scene and full-depth editing', () => {
+test('FX both-button delete shows assignments and clears any assigned pad without triggering it', () => {
+  const { engine, sent, saved } = fxSetup([
+    { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 20 }] },
+    { type: 'scene', offsets: [] },
+    { type: 'note', channel: 0, note: 60 },
+    { type: 'custom', slot: 0 },
+  ], 0, 1);
+  const scene = engine.project.scenes[1];
+  engine.opz([0xb0, 1, 50]);
+  appIrig(engine, [0xb1, 96, 0]);
+  assert.equal(engine.outputValues[0][0], 70);
+  appIrig(engine, [0xb0, 91, 127]);
+  appIrig(engine, [0xb0, 90, 127]);
+  assert.deepEqual(engine.buttons, [true, true]);
+  assert.deepEqual(engine.leds().slice(0, 5), [[0, 127], [127, 0], [127, 100], [127, 100], [0, 0]]);
+  appIrig(engine, [0x90, 60, 100]);
+  assert.equal(scene.a, null);
+  assert.equal(scene.pads[0], null);
+  assert.equal(engine.outputValues[0][0], 50, 'deletion restores applied parameters');
+  assert.equal(saved.at(-1).scenes[1].pads[0], null);
+  appIrig(engine, [0x80, 60, 0]);
+  appIrig(engine, [0x92, 60, 100]);
+  assert.equal(scene.pads[2], null);
+  assert(!sent.some(({ bytes }) => bytes[0] === 0x90 && bytes[1] === 60), 'deleting a note does not play it');
+  appIrig(engine, [0x82, 60, 0]);
+  appIrig(engine, [0x93, 60, 100]);
+  assert.equal(scene.pads[3], null);
+  appIrig(engine, [0x83, 60, 0]);
+  appIrig(engine, [0x91, 60, 100]);
+  assert.equal(scene.b, null);
+  assert.equal(scene.pads[1], null);
+  appIrig(engine, [0x81, 60, 0]);
+  const count = saved.length;
+  appIrig(engine, [0x94, 60, 100]);
+  assert.equal(saved.length, count, 'clearing a blank pad is a no-op');
+  appIrig(engine, [0x84, 60, 0]);
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX deletion shows both colors when A and B share a pad and clears both references', () => {
+  const { engine } = fxSetup([{ type: 'scene', offsets: [] }], 0, 0);
+  appIrig(engine, [0xb0, 90, 127]);
+  appIrig(engine, [0xb0, 91, 127]);
+  assert.deepEqual(engine.leds()[0], [127, 127]);
+  appIrig(engine, [0x90, 60, 127]);
+  assert.equal(engine.project.scenes[1].a, null);
+  assert.equal(engine.project.scenes[1].b, null);
+  assert.equal(engine.project.scenes[1].pads[0], null);
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX does not edit offsets with both buttons held and re-establishes the baseline on release', () => {
+  const { engine } = fxSetup([{ type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 10 }] }], 0);
+  engine.opz([0xb0, 1, 50]);
+  appIrig(engine, [0xb0, 90, 127]);
+  appIrig(engine, [0xb0, 91, 127]);
+  engine.opz([0xb0, 1, 60]);
+  assert.equal(engine.project.scenes[1].pads[0].offsets[0].offset, 10);
+  appIrig(engine, [0xb0, 91, 0]);
+  engine.opz([0xb0, 1, 65]);
+  assert.equal(engine.project.scenes[1].pads[0].offsets[0].offset, 15);
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX direct offset editing locks known and unknown OP-Z values and pauses while a pad is held', () => {
+  const { engine, sent } = fxSetup([
+    { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 10 }, { channel: 0, cc: 2, offset: 0 }] },
+  ], 0);
+  const offsets = engine.project.scenes[1].pads[0].offsets;
+  appIrig(engine, [0xb1, 96, 0]);
+  engine.opz([0xb0, 1, 50]);
+  appIrig(engine, [0xb0, 90, 127]);
+  engine.opz([0xb0, 1, 55], 1000);
+  engine.opz([0xb0, 1, 47], 1601);
+  assert.equal(offsets[0].offset, 12);
+  assert.deepEqual(sent.filter(({ destination, bytes }) => destination === 'opz' && bytes[1] === 1).map(({ bytes }) => bytes),
+    [[0xb0, 1, 50], [0xb0, 1, 50]]);
+  assert.equal(engine.outputValues[0][0], 62);
+  engine.opz([0xb0, 2, 60]);
+  assert.equal(offsets[1].offset, 0, 'unknown value establishes a baseline');
+  engine.opz([0xb0, 2, 64]);
+  assert.equal(offsets[1].offset, 4);
+  assert(sent.some(({ destination, bytes }) => destination === 'opz' && bytes.join() === '176,2,60'));
+  appIrig(engine, [0x91, 60, 100]);
+  engine.opz([0xb0, 1, 70]);
+  assert.equal(offsets[0].offset, 12);
+  appIrig(engine, [0x81, 60, 0]);
+  appIrig(engine, [0xb0, 90, 0]);
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX button editing targets the selected side and pauses when a pad is held', () => {
+  const { engine } = fxSetup([
+    { type: 'scene', offsets: [] },
+    { type: 'scene', offsets: [] },
+  ], 0, 1);
+  engine.opz([0xb0, 1, 50], 0);
+  appIrig(engine, [0xb0, 91, 127], 1);
+  engine.opz([0xb0, 1, 40], 1000);
+  engine.opz([0xb0, 1, 60], 1001);
+  assert.deepEqual(engine.project.scenes[1].pads[0].offsets, []);
+  assert.deepEqual(engine.project.scenes[1].pads[1].offsets, [{ channel: 0, cc: 1, offset: 0 }]);
+  appIrig(engine, [0x90, 60, 127], 1002);
+  engine.opz([0xb0, 1, 60], 1003);
+  engine.opz([0xb0, 1, 50], 1004);
+  assert.equal(engine.project.scenes[1].pads[1].offsets[0].offset, 0);
+  appIrig(engine, [0xb0, 92, 20], 1005);
+  assert.equal(engine.project.scenes[1].pads[1].offsets[0].offset, 0, 'DATA does not edit offsets');
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX reports failed OP-Z restoration and does not change the offset', () => {
+  const notices = [];
+  const engine = new Engine({ send: (destination) => destination !== 'opz',
+    changed: () => {}, save: () => {}, notify: (message) => notices.push(message) });
+  const project = newProject();
+  project.scenes[1] = { type: 'fx', pads: Array(16).fill(null), a: 0, b: null };
+  project.scenes[1].pads[0] = { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 10 }] };
+  engine.setProject(project);
+  engine.selectScene(1);
+  engine.opz([0xb0, 1, 50]);
+  appIrig(engine, [0xb0, 90, 127]);
+  engine.opz([0xb0, 1, 60]);
+  assert.equal(project.scenes[1].pads[0].offsets[0].offset, 10);
+  assert.match(notices[0], /Could not restore/);
+  engine.releaseAll();
+});
+
+test('FX pickup remembers each scene and indicates the physical direction until caught', () => {
+  const { engine, sent } = fxSetup([
+    { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 40 }] },
+  ], 0, 0);
+  engine.opz([0xb0, 1, 50]);
+  appIrig(engine, [0xb1, 96, 40]);
+  assert.equal(engine.fxFader, 40);
+  engine.selectScene(0);
+  appIrig(engine, [0xb0, 96, 100]);
+  engine.selectScene(1);
+  assert.equal(engine.fxFader, 40);
+  const buttonMessages = () => sent.filter(({ destination, bytes }) =>
+    destination === 'irig' && bytes[1] >= 24 && bytes[1] <= 27).slice(-4).map(({ bytes }) => bytes);
+  engine.refreshLeds();
+  assert.deepEqual(buttonMessages(), [[0xb0, 24, 100], [0xb0, 25, 127], [0xb0, 26, 0], [0xb0, 27, 0]]);
+  appIrig(engine, [0xb1, 96, 60]);
+  assert.equal(engine.fxFader, 40);
+  engine.refreshLeds();
+  assert.deepEqual(buttonMessages(), [[0xb0, 24, 100], [0xb0, 25, 127], [0xb0, 26, 0], [0xb0, 27, 0]],
+    'pickup direction remains yellow until the virtual position is reached');
+  appIrig(engine, [0xb1, 96, 30]);
+  assert.equal(engine.fxFader, 30, 'crossing picks up even when neither value is close');
+  engine.refreshLeds();
+  assert.deepEqual(buttonMessages(), [[0xb0, 24, 102], [0xb0, 25, 0], [0xb0, 26, 0], [0xb0, 27, 45]]);
+  engine.selectScene(0);
+  appIrig(engine, [0xb0, 96, 0]);
+  engine.selectScene(1);
+  engine.refreshLeds();
+  assert.deepEqual(buttonMessages(), [[0xb0, 24, 0], [0xb0, 25, 0], [0xb0, 26, 100], [0xb0, 27, 127]]);
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX button brightness follows the virtual fader at both ends and the midpoint', () => {
+  const { engine, sent } = fxSetup([{ type: 'scene', offsets: [] }], 0, 0);
+  const lastButtonValues = () => [24, 25, 26, 27].map((cc) =>
+    sent.filter(({ destination, bytes }) => destination === 'irig' && bytes[1] === cc).at(-1).bytes[2]);
+  assert.deepEqual(lastButtonValues(), [20, 0, 0, 127]);
+  appIrig(engine, [0xb1, 96, 0]);
+  assert.deepEqual(lastButtonValues(), [127, 0, 0, 20]);
+  appIrig(engine, [0xb1, 96, 64]);
+  assert.deepEqual(lastButtonValues(), [73, 0, 0, 74]);
+  appIrig(engine, [0xb1, 96, 127]);
+  assert.deepEqual(lastButtonValues(), [20, 0, 0, 127]);
+  engine.releaseAll();
+});
+
+test('FX button LEDs follow assignments through selection, clearing and pickup', () => {
+  const { engine, sent } = fxSetup();
+  const lastButtonValues = () => [24, 25, 26, 27].map((cc) =>
+    sent.filter(({ destination, bytes }) => destination === 'irig' && bytes[1] === cc).at(-1).bytes[2]);
+  assert.deepEqual(lastButtonValues(), [0, 0, 0, 0], 'unassigned buttons are dark');
+  appIrig(engine, [0xb0, 90, 127]);
+  appIrig(engine, [0x90, 60, 127]);
+  assert.deepEqual(lastButtonValues(), [20, 0, 0, 0], 'assigning A lights only button 1');
+  appIrig(engine, [0x80, 60, 0]);
+  appIrig(engine, [0xb0, 90, 0]);
+  appIrig(engine, [0xb0, 91, 127]);
+  appIrig(engine, [0x91, 60, 127]);
+  assert.deepEqual(lastButtonValues(), [20, 0, 0, 127], 'assigning B lights button 2');
+  appIrig(engine, [0x81, 60, 0]);
+  appIrig(engine, [0x91, 60, 127]);
+  assert.deepEqual(lastButtonValues(), [20, 0, 0, 0], 'unassigning B turns button 2 off');
+  appIrig(engine, [0x81, 60, 0]);
+  appIrig(engine, [0xb0, 91, 0]);
+  engine.selectScene(0);
+  appIrig(engine, [0xb0, 96, 0]);
+  engine.selectScene(1);
+  assert.deepEqual(lastButtonValues(), [0, 0, 100, 127], 'pickup direction is yellow even when B is unassigned');
+  appIrig(engine, [0xb1, 96, 127]);
+  assert.deepEqual(lastButtonValues(), [20, 0, 0, 0], 'the assigned side lights after pickup');
+  appIrig(engine, [0xb0, 90, 127]);
+  appIrig(engine, [0xb0, 91, 127]);
+  appIrig(engine, [0x90, 60, 127]);
+  assert.deepEqual(lastButtonValues(), [0, 0, 0, 0], 'clearing the assigned pad turns its button off');
+  appIrig(engine, [0x80, 60, 0]);
+  appIrig(engine, [0xb0, 90, 0]);
+  appIrig(engine, [0xb0, 91, 0]);
+  appIrig(engine, [0xb1, 96, 20]);
+  engine.selectScene(0);
+  appIrig(engine, [0xb0, 96, 100]);
+  engine.selectScene(1);
+  assert.deepEqual(lastButtonValues(), [100, 127, 0, 0], 'pickup direction is yellow even when A is unassigned');
+  appIrig(engine, [0xb1, 96, 20]);
+  assert.deepEqual(lastButtonValues(), [0, 0, 0, 0], 'unassigned buttons go dark after pickup');
+  engine.releaseAll();
+  engine.cancelReleaseLedRefreshes();
+});
+
+test('FX depth reflects crossfade, pressure and latest held scene', () => {
   const { engine } = fxSetup([
     { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 20 }] },
     { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: -20 }] },
@@ -266,10 +831,10 @@ test('FX depth reflects crossfade, pressure, latest held scene and full-depth ed
   appIrig(engine, [0x81, 60, 0]);
   appIrig(engine, [0xd0, 0]);
   assert.deepEqual(engine.fxDepths.slice(0, 2), [63 / 127, 64 / 127]);
-  engine.opz([0xb0, 2, 20], 0);
-  engine.opz([0xb0, 2, 40], 10);
+  engine.opz([0xb0, 2, 40], 0);
+  engine.opz([0xb0, 2, 20], 10);
   engine.opz([0xb0, 2, 30], 20);
-  assert.deepEqual(engine.fxDepths.slice(0, 2), [1, 0], 'editing uses full depth regardless of pressure');
+  assert.deepEqual(engine.fxDepths.slice(0, 2), [63 / 127, 64 / 127], 'pad-held CCs do not change depth or edit the scene');
   appIrig(engine, [0xb1, 93, 127]);
   assert.deepEqual(engine.fxDepths.slice(0, 2), [63 / 127, 64 / 127]);
   appIrig(engine, [0x92, 60, 64]);
@@ -648,16 +1213,16 @@ test('mixer button 1 and DATA sync the reserved pattern and return to the observ
   const output = sent.filter((m) => m.destination === 'opz').map((m) => m.bytes);
   assert.equal(output.length, 257);
   assert.deepEqual(output.slice(1), Array.from({ length: 256 }, (_, i) =>
-    [0xb0 + Math.floor(i / 16), i % 16 + 1, 126]));
-  assert(engine.values.every((row) => row.every((value) => value === 126)));
-  assert(engine.mixer.baseLevels.every((value) => value === 126));
+    [0xb0 + Math.floor(i / 16), i % 16 + 1, 1]));
+  assert(engine.values.every((row) => row.every((value) => value === 1)));
+  assert(engine.mixer.baseLevels.every((value) => value === 1));
   t.mock.timers.tick(299);
   assert.equal(sent.filter((m) => m.destination === 'opz').length, 257);
   t.mock.timers.tick(1);
   assert.deepEqual(sent.filter((m) => m.destination === 'opz').at(-1).bytes, [0xc1, 9]);
   engine.opz([0xb0, 1, 37]);
   assert.equal(engine.values[0][0], 37);
-  assert.equal(engine.values[0][1], 126);
+  assert.equal(engine.values[0][1], 1);
   assert.deepEqual(messages, [], 'successful sync does not leave a status message');
 });
 
@@ -1498,8 +2063,8 @@ test('loading a kit validates and copies it, releases active notes, and cannot r
   appIrig(engine, [0x90, 60, 100]);
   const kit = { type: 'drum', pads: Array(16).fill(null) };
   kit.pads[0] = { channel: 1, note: 50, velocity: 80 };
-  assert.throws(() => engine.setKit(0, kit), /Invalid scene or drum kit/);
-  assert.throws(() => engine.setKit(1, { type: 'drum', pads: [] }), /Invalid scene or drum kit/);
+  assert.throws(() => engine.setKit(0, kit), /Invalid scene or kit/);
+  assert.throws(() => engine.setKit(1, { type: 'drum', pads: [] }), /Invalid scene or kit/);
   sent.length = 0;
   engine.setKit(1, kit);
   for (const destination of ['opz', 'iac']) {
@@ -1508,4 +2073,27 @@ test('loading a kit validates and copies it, releases active notes, and cannot r
   engine.project.scenes[1].pads[0].velocity = 20;
   assert.equal(kit.pads[0].velocity, 80, 'the saved kit is not mutated through the loaded scene');
   engine.cancelReleaseLedRefreshes();
+});
+
+test('FX kits validate, load as named independent snapshots, and apply their effects when active', () => {
+  const { engine, sent, saved } = fxSetup();
+  engine.opz([0xb0, 1, 50]);
+  const kit = { type: 'fx', name: 'Old name', pads: Array(16).fill(null), a: null, b: 0 };
+  kit.pads[0] = { type: 'scene', offsets: [{ channel: 0, cc: 1, offset: 20 }] };
+  assert.equal(parseKitFile({ version: 2, kit }), kit);
+  assert.throws(() => parseKitFile({ version: 2, kit: { ...kit, b: 1 } }), /Invalid or unsupported kit/);
+  assert.throws(() => engine.setKit(1, kit, '  '), /Invalid scene or kit/);
+  engine.setKit(1, kit, 'FX snapshot');
+  assert.equal(engine.project.scenes[1].name, 'FX snapshot');
+  assert.equal(saved.at(-1).scenes[1].name, 'FX snapshot');
+  assert(sent.some(({ destination, bytes }) => destination === 'iac' && bytes.join() === '176,1,70'));
+  engine.project.scenes[1].pads[0].offsets[0].offset = 10;
+  assert.equal(kit.pads[0].offsets[0].offset, 20);
+  engine.setKitName(1, 'New name');
+  assert.equal(saved.at(-1).scenes[1].name, 'New name');
+  assert.throws(() => engine.setKitName(0, 'Mixer'), /Invalid scene or kit name/);
+  assert.throws(() => engine.setKitName(1, ''), /Invalid scene or kit name/);
+  engine.setType(1, 'drum');
+  assert.equal(engine.project.scenes[1].name, undefined, 'changing type clears the old name');
+  engine.releaseAll();
 });

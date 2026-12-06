@@ -21,9 +21,9 @@ export class ControllerState {
     this.controls.clear();
   }
 
-  button(index: 0 | 1, pressed: boolean): void {
+  button(index: 0 | 1, pressed: boolean, simultaneous = false): void {
     if (!pressed) this.buttons[index] = false;
-    else if (!this.buttons[1 - index]) this.buttons[index] = true;
+    else if (simultaneous || !this.buttons[1 - index]) this.buttons[index] = true;
   }
 
   move(control: Control, value: number): number {

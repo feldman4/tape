@@ -7,6 +7,7 @@ const clamp = (value: number): number => Math.max(0, Math.min(127, Math.round(va
 export const off: Led = [0, 0];
 export const groupSelected: Led = [127, 35];
 export const groupOther: Led = [7, 5];
+export const fxClearEligible: Led = [127, 100];
 export const drumColors: Record<DrumChannel, Led> = {
   0: [127, 100], 1: [127, 0], 2: [127, 35], 3: [0, 127], 12: [0, 127],
 };
@@ -54,6 +55,7 @@ export const palette: { name: string; color: Led }[] = [
   { name: 'Off', color: off },
   { name: 'Mute group selected', color: groupSelected },
   { name: 'Mute group other', color: groupOther },
+  { name: 'FX clear eligible', color: fxClearEligible },
   ...([['Kick', 0], ['Snare', 1], ['Hi-hat', 2], ['Sample / FX', 3]] as const).flatMap(([name, channel]) => [
     { name: `Drum ${name} (dim)`, color: drumLed(channel, false) },
     { name: `Drum ${name} (held)`, color: drumLed(channel, true) },

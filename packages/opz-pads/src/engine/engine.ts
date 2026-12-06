@@ -1,7 +1,7 @@
 import { ControllerState } from './controller.ts';
-import { padLedMessages } from '../irig/leds.ts';
+import { buttonLedMessages, padLedMessages } from '../irig/leds.ts';
 import { decodeIrig, decodeMidi } from '../midi/midi.ts';
-import { newProject, newScene, validateCustomSlots, validateDrumScene, validateProject } from '../project/model.ts';
+import { newProject, newScene, validateCustomSlots, validateKit, validateProject } from '../project/model.ts';
 import { MixerHandler } from './mixer.ts';
 import type { CustomSlot, EditableSceneType, Project, Scene } from '../project/model.ts';
 import { PerformanceFxHandler } from './performance-fx.ts';
@@ -17,7 +17,7 @@ const releaseLedDelay = 200;
 const drumFlashDuration = 250;
 const trackActivityWindow = 8000;
 const calibrationPattern = 159;
-const calibrationValue = 126;
+const calibrationValue = 1;
 const patternSwitchDelay = 300;
 
 function patternProgram(pattern: number): number[] {
@@ -60,6 +60,7 @@ export class Engine {
   readonly mixer: MixerHandler;
   private readonly handlers: Handlers;
   private readonly lastLeds: (Led | null)[] = Array(16).fill(null);
+  private readonly lastButtonLeds: (Led | null)[] = [null, null];
   private readonly pendingPressureLeds = new Set<number>();
   private pressureLedTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly releaseLedTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -73,7 +74,8 @@ export class Engine {
     this.changed = changed;
     this.save = save;
     this.notify = notify;
-    this.mixer = new MixerHandler(this.send, () => this.update());
+    this.mixer = new MixerHandler(this.send, () => this.update(),
+      (channel, cc, value) => this.handlers.fx.value(channel, cc, value));
     this.handlers = {
       mixer: this.mixer,
       empty: new InactiveHandler(),
@@ -85,20 +87,21 @@ export class Engine {
             this.parameters.setParameter(channel, cc, value);
             this.mixer.receive({ type: 'control', channel, controller: cc, value });
           }
-          this.send('iac', [0xb0 + channel, cc, cc === 16 ? this.mixer.scaledLevel(channel, value) : value]);
+          const affected = this.handlers.fx.value(channel, cc, value);
+          this.send('iac', [0xb0 + channel, cc, cc === 16 ? this.mixer.scaledLevel(channel, affected) : affected]);
         }, () => this.changed()),
       fx: new PerformanceFxHandler(this.send, () => this.update(true), () => this.customSlots,
         (channel, cc, effect) => {
           const base = this.parameters.fxBase[channel][cc];
-          if (effect?.type !== 'custom' && base === null) return;
-          const value = effect?.type === 'custom' ? effect.value :
+          if (effect?.type !== 'custom' && effect?.type !== 'release' && base === null) return;
+          const value = effect?.type === 'custom' || effect?.type === 'release' ? effect.value :
             Math.max(0, Math.min(127, Math.round((base ?? 0) + (effect?.value ?? 0))));
-          const output = cc === 16 ? this.mixer.scaledLevel(channel, value) : value;
-          if (this.parameters.lastSent[channel][cc] === output) return;
+          const output = cc === 16 && effect?.type !== 'release' ? this.mixer.scaledLevel(channel, value) : value;
+          if (effect?.type !== 'release' && this.parameters.lastSent[channel][cc] === output) return;
           if (this.send('iac', [0xb0 + channel, cc, output])) {
             if (cc >= 1 && cc <= 16) this.recordOutput(channel, cc, base, output);
           }
-        }),
+        }, (channel, cc) => this.parameters.fxBase[channel][cc], this.notify),
     };
   }
 
@@ -116,6 +119,7 @@ export class Engine {
   get buttons(): [boolean, boolean] { return this.controller.buttons; }
   get push(): boolean { return this.controller.push; }
   get fader(): number { return this.controller.fader; }
+  get fxFader(): number { return this.handlers.fx.fader; }
   private get current(): Scene { return this.project.scenes[this.scene]; }
   private handle(event: SceneEvent): void {
     const scene = this.current;
@@ -162,6 +166,7 @@ export class Engine {
     this.controller.pots[0] = checkController.pots[0];
     this.controller.pots[1] = checkController.pots[1];
     this.releaseAll();
+    if (this.current.type === 'fx') this.handlers.fx.activate(this.current, this.controller);
     this.refreshLeds();
   }
 
@@ -169,7 +174,8 @@ export class Engine {
     if (!Number.isInteger(index) || index < 1 || index > 15 || (type !== 'empty' && type !== 'drum' && type !== 'fx')) {
       throw new Error('Invalid scene type');
     }
-    if (index === this.scene) this.releaseAll();
+    if (index === this.scene) this.releaseAll(this.current.type !== 'fx');
+    else if (this.handlers.fx.isActive(this.project.scenes[index])) this.handlers.fx.release();
     this.project.scenes[index] = newScene(type);
     if (index === this.scene && this.current.type === 'fx') this.handlers.fx.activate(this.current, this.controller);
     this.update(true);
@@ -182,16 +188,30 @@ export class Engine {
     this.update();
   }
 
-  setKit(index: number, kit: unknown): void {
-    if (!Number.isInteger(index) || index < 1 || index > 15 || !validateDrumScene(kit)) {
-      throw new Error('Invalid scene or drum kit');
+  setKit(index: number, kit: unknown, name?: string): void {
+    if (!Number.isInteger(index) || index < 1 || index > 15 || !validateKit(kit) ||
+        (name !== undefined && (!name.trim() || name !== name.trim()))) {
+      throw new Error('Invalid scene or kit');
     }
-    if (index === this.scene) this.releaseAll();
+    if (index === this.scene) this.releaseAll(this.current.type !== 'fx');
+    else if (this.handlers.fx.isActive(this.project.scenes[index])) this.handlers.fx.release();
     this.project.scenes[index] = structuredClone(kit);
+    if (name !== undefined) this.project.scenes[index].name = name;
+    if (index === this.scene && this.current.type === 'fx') this.handlers.fx.activate(this.current, this.controller);
     this.update(true);
   }
 
-  releaseAll(): void {
+  setKitName(index: number, name: string): void {
+    const scene = this.project.scenes[index];
+    if (!Number.isInteger(index) || index < 1 || index > 15 ||
+        !scene || (scene.type !== 'drum' && scene.type !== 'fx') || !name.trim() || name !== name.trim()) {
+      throw new Error('Invalid scene or kit name');
+    }
+    scene.name = name;
+    this.update(true);
+  }
+
+  releaseAll(preserveCrossfade = false): void {
     if (this.syncing) {
       this.cancelSync();
       this.notify('OP-Z sync cancelled.');
@@ -200,7 +220,11 @@ export class Engine {
     for (const timer of this.drumFlashTimers.values()) clearTimeout(timer);
     this.drumFlashTimers.clear();
     this.drumFlashes.fill(0);
-    this.handlers[this.current.type].release();
+    if (this.current.type === 'fx') this.handlers.fx.release(preserveCrossfade);
+    else {
+      this.handlers[this.current.type].release();
+      if (!preserveCrossfade) this.handlers.fx.release();
+    }
     this.controller.release();
   }
 
@@ -222,7 +246,7 @@ export class Engine {
 
   selectScene(index: number): void {
     if (!Number.isInteger(index) || index < 0 || index > 15 || index === this.scene) return;
-    this.releaseAll();
+    this.releaseAll(true);
     this.scene = index;
     this.controller.resetControls();
     if (this.current.type === 'fx') this.handlers.fx.activate(this.current, this.controller);
@@ -239,7 +263,7 @@ export class Engine {
     }
   }
 
-  refreshLeds(force = true, forcePad?: number | ReadonlySet<number>): void {
+  refreshLeds(force = true, forcePad?: number | ReadonlySet<number>, forceButtons = false): void {
     if (force) this.cancelPressureLeds();
     const leds = this.leds();
     leds.forEach(([red, green], index) => {
@@ -250,6 +274,15 @@ export class Engine {
       if (force || refreshPad || !previous || previous[1] !== green) this.send('irig', greenMessage);
       if (force || refreshPad || !previous || previous[0] !== red) this.send('irig', redMessage);
       this.lastLeds[index] = [red, green];
+    });
+    const buttons: [Led, Led] = this.current.type === 'fx' ? this.handlers.fx.buttonLeds() : [[0, 0], [0, 0]];
+    buttons.forEach(([red, green], index) => {
+      const previous = this.lastButtonLeds[index];
+      if (this.current.type !== 'fx' && !previous) return;
+      const [greenMessage, redMessage] = buttonLedMessages(index, [red, green]);
+      if (force || forceButtons || !previous || previous[1] !== green) this.send('irig', greenMessage);
+      if (force || forceButtons || !previous || previous[0] !== red) this.send('irig', redMessage);
+      this.lastButtonLeds[index] = [red, green];
     });
   }
 
@@ -297,6 +330,7 @@ export class Engine {
       case 'pad':
         this.cancelPressureLeds(event.index);
         if (this.held[event.index] === event.on) {
+          if (!event.on && this.current.type === 'fx') this.handle({ ...event, time });
           this.refreshLeds(false, event.index);
         } else {
           this.held[event.index] = event.on;
@@ -328,10 +362,14 @@ export class Engine {
         return;
       case 'button': {
         const groupDisplay = this.buttons[1];
-        this.controller.button(event.index, event.pressed);
-        this.handle({ ...event, time });
+        const wasPressed = this.buttons[event.index];
+        this.controller.button(event.index, event.pressed, this.current.type === 'fx');
+        if (wasPressed !== this.buttons[event.index]) this.handle({ ...event, time });
         if (this.current.type === 'mixer' && groupDisplay !== this.buttons[1]) {
           this.refreshLeds();
+          this.changed();
+        } else if (this.current.type === 'fx') {
+          this.refreshLeds(false, undefined, true);
           this.changed();
         } else this.update();
         return;
@@ -377,16 +415,20 @@ export class Engine {
       }
     }
     const forwarded = Array.from(data);
+    let effectiveControlValue: number | null = null;
     if (event?.type === 'control') {
-      this.parameters.observeBase(event.channel, event.controller, event.value);
-      let value = this.current.type === 'fx' ? this.handlers.fx.value(event.channel, event.controller, event.value) : event.value;
+      effectiveControlValue = this.current.type === 'fx' ? this.handlers.fx.editControl(event, time) : null;
+      const base = effectiveControlValue ?? event.value;
+      this.parameters.observeBase(event.channel, event.controller, base);
+      let value = this.handlers.fx.value(event.channel, event.controller, base);
       if (event.controller === 16) value = this.mixer.scaledLevel(event.channel, value);
       forwarded[2] = value;
     }
     this.send('iac', forwarded);
     if (!event) return;
     const previousGroup = this.mixer.group;
-    this.mixer.receive(event);
+    this.mixer.receive(event.type === 'control' && effectiveControlValue !== null
+      ? { ...event, value: effectiveControlValue } : event);
     if (event.type === 'transport') {
       this.currentTransport = event.state;
       this.changed();
