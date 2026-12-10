@@ -4,6 +4,26 @@ OP-Z NM2 will be a separate browser app alongside OP-Z Pads, using the
 [manual](MANUAL.md) and [rendered lookbook](lookbook.html) as behavioral and
 visual references.
 
+**Status:** A preview implements port selection, manufacturer-default input
+decoding, mode display, configurable drum notes and calibration sync. Looping
+encoder values are converted to relative movements for C1–C5 controls.
+MIDI-clock-aligned drum repeat implements straight and triplet subdivisions,
+latch and groove choices, using the sampler's shared tempo detector.
+Configurable C3 kits support permanent and held-only absolute CC values with
+explicit restoration handling.
+Experimental C4 scenes support OP-Z-feedback learning, stored offsets and an
+on-screen and encoder-R crossfade control. OP-Z MIDI is forwarded to a
+configurable IAC output with C1 tilt and C4 scene offsets applied there.
+Tilt faders use measured calibration, configured filter
+CCs and explicit reset/cleanup behavior.
+The C1-first mute-group gesture sends CC 55; C1 encoder movements use
+relative OP-Z CCs, including configured per-track filters.
+An NM2 input check has been reported; see the [hardware
+observations](noise-machine-midi.md#reported-nm2-hardware-check). Detailed
+encoder behavior, OP-Z integration verification and full project management
+remain outstanding. See the [hardware feedback checklist](hardware-feedback.md).
+Successful MIDI sends do not verify device behavior.
+
 ## 1. Resolve hardware and gesture semantics
 
 Use the [MIDI checker and checklist](noise-machine-midi.md) to measure encoder
@@ -37,7 +57,8 @@ surface failed sends.
 - **C1:** Map the twelve buttons to tracks 1-8 and 13-16; support multi-track
   pan/level, confirmed filter mappings, tilt virtual faders, reset and mute
   groups.
-- **C2:** Implement kit selection, note-on/off and per-note velocity/duration,
+- **C2:** Implement kit selection, stopped-transport note learning and rate-limited
+  adjustment auditioning, note-on/off and per-note velocity/duration,
   then repeat and latch with a testable clock and explicit cancellation.
 - **C3:** Implement kit selection and permanent versus held-only depth, with
   temporary values restored correctly on release.
@@ -63,8 +84,8 @@ surface failed sends.
 
 Recreate the lookbook as responsive, state-driven UI, not static PNGs, with
 the NM2 depiction, tilt arrows, settings, message gutter and mode-specific
-hints. Show mixer values only for held tracks, drum values only during
-adjustment, and C4 assignments and crossfader as specified. Keep detailed
+hints. Show mixer values only for held tracks, all twelve slots of the active
+drum kit, and C4 assignments and crossfader as specified. Keep detailed
 configuration in settings.
 
 ## 6. Verify each slice

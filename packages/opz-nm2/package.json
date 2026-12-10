@@ -1,0 +1,23 @@
+{
+  "name": "opz-nm2",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json && vite build",
+    "lint": "oxlint",
+    "test:input-engine": "node --experimental-strip-types scripts/input-engine-test.mjs",
+    "test:workflow": "node scripts/workflow-test.mjs",
+    "test:sync": "node --experimental-strip-types scripts/sync-test.mjs",
+    "test:tempo": "node --experimental-strip-types scripts/tempo-test.mjs",
+    "test:repeat": "node --experimental-strip-types scripts/repeat-test.mjs",
+    "test:fx": "node --experimental-strip-types scripts/fx-test.mjs",
+    "test:scenes": "node --experimental-strip-types scripts/scenes-test.mjs",
+    "test:tilt": "node --experimental-strip-types scripts/tilt-test.mjs"
+  },
+  "dependencies": {
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  }
+}

@@ -1,7 +1,7 @@
 # Noise Machine 2 MIDI implementation notes
 
-This is a research and verification document for the planned OP-Z NM2 app,
-not a description of implemented or tested behavior. The intended controls
+This is a research and verification document for the OP-Z NM2 app.
+Reported hardware observations are recorded separately below. The intended controls
 are described in [MANUAL.md](MANUAL.md). The attached sampler manual describes
 a different app and is not an NM2 protocol reference.
 
@@ -53,11 +53,27 @@ USB and Bluetooth can transmit simultaneously: select one input path to avoid
 duplicate gestures. The [connection guide](https://thisisnoiseinc.com/blogs/nm2-manual/how-to-connect)
 describes USB and macOS Audio MIDI Setup Bluetooth pairing.
 
+## Reported NM2 hardware check
+
+On December 10, 2026, the user reported that the hardware-check observations
+matched expectations apart from tilt calibration. The observed CC identities
+matched the table above. Both tilt axes had approximate extremes of 0 and
+120, with neutral around 50 and returning values between 45 and 55.
+The app uses 0 / 50 / 120 and treats 45–55 as neutral.
+The user also confirmed that both endless encoders send looping absolute CC
+values from 0 to 127, rather than relative CC messages.
+
+These are user-reported observations, not a retained MIDI trace. Device
+configuration and detailed encoder-step, release and transport results were not
+recorded. OP-Z output behavior and integration have not been verified by this
+input-only check.
+
 ## OP-Z integration reference
 
 The [OP-Z MIDI guide](https://teenage.engineering/guides/op-z/midi) documents
 incoming parameter CCs 1-16 on channels 1-16, pan CC 15, volume CC 16 and
-mute group CC 55 with values 0-9. Outgoing parameter CCs and track channels
+mute group CC 55 with values 0-9. Their relative counterparts use CCs 32–47
+(absolute CC plus 31), with values 1 and 127. Outgoing parameter CCs and track channels
 are configurable. Channel-one-to-active, MIDI echo, program-change settings,
 and routing must be checked to avoid misrouting or feedback loops.
 
@@ -112,7 +128,7 @@ not the hardware. Record device configuration separately.
   temporary R change interact with a permanent L change?
 - What controls the C4 crossfade, what do scene buttons do when pressed alone,
   and how do assignments and editing behave when both sides point to one scene?
-- In C5, define initial channel, encoder value/pickup and assignment lifetime.
+- In C5, verify encoder value/pickup and assignment lifetime on hardware.
 - Verify the OP-Z Pads sync sequence's program-change mapping, timing and OP-Z
   feedback on hardware; see the [implementation plan](implementation-plan.md).
 - Define precedence for mode changes versus modifier chords, especially C1 +

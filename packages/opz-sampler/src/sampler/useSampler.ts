@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SamplerEngine } from '../audio/samplerEngine';
 import { MidiEngine, type MidiDeviceRef, type MidiEvent } from '../midi/midiEngine';
+import { TempoDetector } from '../midi/tempo';
 import {
   BANKS, computePeaks, makeDefaultProject, makeDefaultSlot, SLOT_COUNT,
   type BankIndex, type Project, type Slot, type StereoSamples,
@@ -25,10 +26,6 @@ import {
 const DELETE_WINDOW_MS = 500;
 const AUTO_SAVE_DEBOUNCE_MS = 800;
 const UI_TICK_MS = 50;
-const TEMPO_SMOOTHING_WINDOW = 24; // one quarter note of inter-pulse intervals
-const MIN_BPM_STABLE_CLOCKS = 48; // two beats, matching Tape's startup filter
-const CLOCK_STALE_FALLBACK_MS = 1000;
-const CLOCK_STALE_MULTIPLIER = 4; // no-pulse gap, in multiples of the recent avg interval
 const TRANSPORT_ECHO_WINDOW_MS = 250;
 const MAX_RECORDING_TAIL_MS = 5000;
 const MAX_RECORDING_LATENCY_MS = 5000;
@@ -51,14 +48,6 @@ interface SlotAddress {
 
 function engineSlot({ bank, slot }: SlotAddress): number {
   return bank * SLOT_COUNT + slot;
-}
-
-function calcBpm(times: number[]): number | null {
-  if (times.length < 2) return null;
-  let totalMs = 0;
-  for (let i = 1; i < times.length; i++) totalMs += times[i]! - times[i - 1]!;
-  const avgMs = totalMs / (times.length - 1);
-  return 60000 / (avgMs * 24);
 }
 
 export function useSampler() {
@@ -108,9 +97,8 @@ export function useSampler() {
   const lastSampleEventRef = useRef<{ address: SlotAddress; time: number } | null>(null);
   const lastDeleteEventTimeRef = useRef<number | null>(null);
   const standaloneDeleteTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const clockTimesRef = useRef<number[]>([]);
+  const tempoRef = useRef(new TempoDetector());
   const clockRunningRef = useRef(false);
-  const clocksSinceStartRef = useRef(0);
   const countInStateRef = useRef<'idle' | 'counting' | 'awaiting-restart'>('idle');
   const countInClockCountRef = useRef(0);
   const countInTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -454,9 +442,7 @@ export function useSampler() {
   }
 
   function recentClockIntervalMs(): number | null {
-    const times = clockTimesRef.current;
-    if (times.length < 2) return null;
-    return (times[times.length - 1]! - times[0]!) / (times.length - 1);
+    return tempoRef.current.interval();
   }
 
   function startCountIn(): void {
@@ -489,14 +475,8 @@ export function useSampler() {
   function handleMidiEvent(event: MidiEvent): void {
     const s = settingsRef.current;
     if (event.type === 'clock') {
-      const times = clockTimesRef.current;
-      times.push(event.timeStamp);
-      if (times.length > TEMPO_SMOOTHING_WINDOW + 1) times.shift();
-      clocksSinceStartRef.current += 1;
-      if (clocksSinceStartRef.current >= MIN_BPM_STABLE_CLOCKS) {
-        const next = calcBpm(times);
-        if (next !== null) setBpm(Math.round(next));
-      }
+      const next = tempoRef.current.clock(event.timeStamp);
+      if (next !== null) setBpm(next);
       if (countInStateRef.current === 'counting') {
         countInClockCountRef.current += 1;
         if (countInClockCountRef.current >= s.countInBeats * 24) {
@@ -515,8 +495,7 @@ export function useSampler() {
       if (s.countInEnabled) {
         startCountIn();
       } else {
-        clockTimesRef.current = [];
-        clocksSinceStartRef.current = 0;
+        tempoRef.current.reset();
         setBpm(null);
       }
       return;
@@ -527,8 +506,7 @@ export function useSampler() {
       setClockRunning(false);
       stopInProgressRecordings();
       stopPlayback();
-      clockTimesRef.current = [];
-      clocksSinceStartRef.current = 0;
+      tempoRef.current.reset();
       setBpm(null);
       cancelCountIn();
       return;
@@ -759,16 +737,7 @@ export function useSampler() {
           return Math.min(1, info.startProgress + ((now - info.startedAt) / info.durationMs) * (1 - info.startProgress));
         }),
       );
-      const times = clockTimesRef.current;
-      const lastClockAt = times[times.length - 1];
-      if (lastClockAt !== undefined) {
-        const avgInterval = times.length >= 2 ? (lastClockAt - times[0]!) / (times.length - 1) : CLOCK_STALE_FALLBACK_MS;
-        const staleAfterMs = Math.max(CLOCK_STALE_FALLBACK_MS, avgInterval * CLOCK_STALE_MULTIPLIER);
-        if (now - lastClockAt > staleAfterMs) {
-          clockTimesRef.current = [];
-          setBpm(null);
-        }
-      }
+      if (tempoRef.current.expire(now)) setBpm(null);
       setTick((t) => t + 1);
     }, UI_TICK_MS);
     return () => clearInterval(id);

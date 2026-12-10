@@ -1,0 +1,123 @@
+type Timer = ReturnType<typeof setTimeout>;
+export type SyncClock = {
+  set(callback: () => void, delay: number): Timer;
+  clear(timer: Timer): void;
+};
+const clock: SyncClock = { set: (callback, delay) => setTimeout(callback, delay), clear: timer => clearTimeout(timer) };
+const values = () => Array.from({ length: 16 }, () => Array<number | null>(16).fill(null));
+
+export class OpzSync {
+  readonly observed = values();
+  readonly lastSent = values();
+  pattern: number | null = null;
+  private timer: Timer | null = null;
+  private expected: number | null = null;
+  private running = false;
+  get isRunning() { return this.running; }
+  private readonly send: (bytes: number[]) => boolean;
+  private readonly notify: (message: string) => void;
+  private readonly timerClock: SyncClock;
+
+  constructor(
+    send: (bytes: number[]) => boolean,
+    notify: (message: string) => void,
+    timerClock: SyncClock = clock,
+  ) {
+    this.send = send;
+    this.notify = notify;
+    this.timerClock = timerClock;
+  }
+
+  receive(data: Uint8Array) {
+    const [status, a, b] = data;
+    if (data.length === 2 && status >= 0xc0 && status <= 0xc9 && a <= 15) {
+      const pattern = (status & 15) * 16 + a;
+      if (this.running && pattern !== this.expected) {
+        this.cancel('OP-Z sync cancelled: unexpected pattern change. Check the OP-Z pattern manually.');
+      }
+      this.pattern = pattern;
+      this.clearObserved();
+    } else if (data.length === 3 && status >= 0xb0 && status <= 0xbf &&
+      a >= 1 && a <= 16 && b <= 127) {
+      this.observed[status & 15][a - 1] = b;
+    }
+  }
+
+  recordSent(channel: number, cc: number, value: number) {
+    if (channel >= 1 && channel <= 16 && cc >= 1 && cc <= 16) {
+      this.lastSent[channel - 1][cc - 1] = value;
+    }
+  }
+
+  start() {
+    if (this.running) { this.notify('OP-Z sync is already in progress.'); return; }
+    if (this.pattern === null || this.pattern === 159) {
+      this.notify('Select a working OP-Z pattern and enable its program-change feedback before syncing.');
+      return;
+    }
+    const previous = this.pattern;
+    this.pattern = null;
+    this.clearObserved();
+    this.running = true;
+    this.expected = 159;
+    if (!this.send([0xc9, 15])) {
+      this.running = false;
+      this.expected = null;
+      this.notify('OP-Z sync failed: could not send the calibration pattern selection. Check the working pattern.');
+      return;
+    }
+    if (!this.running) return;
+    this.notify('Sync started. Calibration pattern selection is not confirmed.');
+    this.timer = this.timerClock.set(() => {
+      this.timer = null;
+      for (let channel = 0; channel < 16; channel++) {
+        for (let cc = 1; cc <= 16; cc++) {
+          if (!this.send([0xb0 + channel, cc, 1])) {
+            this.invalidate();
+            this.cancel('OP-Z sync failed during calibration; parameter state is unknown.');
+            return;
+          }
+          if (!this.running) return;
+          this.lastSent[channel][cc - 1] = 1;
+        }
+      }
+      this.timer = this.timerClock.set(() => {
+        this.timer = null;
+        this.expected = previous;
+        this.pattern = null;
+        this.clearObserved();
+        if (!this.send([0xc0 + Math.floor(previous / 16), previous % 16])) {
+          this.cancel('OP-Z sync failed to return to the working pattern. Select it manually.');
+          return;
+        }
+        if (!this.running) return;
+        this.running = false;
+        this.expected = null;
+        this.notify('Sync commands sent. Pattern switch and restored values require OP-Z feedback.');
+      }, 300);
+    }, 300);
+  }
+
+  cancel(message = 'OP-Z sync cancelled. Check the OP-Z pattern manually.') {
+    if (!this.running) return;
+    if (this.timer !== null) this.timerClock.clear(this.timer);
+    this.timer = null;
+    this.expected = null;
+    this.running = false;
+    this.pattern = null;
+    this.notify(message);
+  }
+
+  disconnect() {
+    this.cancel();
+    this.pattern = null;
+    this.invalidate();
+  }
+
+  private invalidate() {
+    this.clearObserved();
+    for (const row of this.lastSent) row.fill(null);
+  }
+
+  private clearObserved() { for (const row of this.observed) row.fill(null); }
+}
