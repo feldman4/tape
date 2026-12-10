@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OP-Z Kit Recorder</title>
+  <style>
+    :root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; background: #101413; color: #e7eee9; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1120px; margin: auto; padding: 32px 20px 70px; }
+    h1 { margin: 0; font-size: clamp(2rem, 5vw, 3.2rem); letter-spacing: -.05em; }
+    h2 { margin: 0; font-size: 1.15rem; }
+    p { margin: .5em 0; }
+    .subtle, small { color: #a7b6ac; }
+    a { color: #adf1bc; }
+    .panel, .track { border: 1px solid #35443a; border-radius: 12px; background: #1a211d; padding: 20px; margin-top: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; align-items: end; }
+    label { display: grid; gap: 5px; font-size: .85rem; color: #bbcabf; }
+    input, select, button { font: inherit; border-radius: 7px; border: 1px solid #53675a; padding: 9px 11px; background: #111813; color: #f0f7f1; min-width: 0; }
+    button { cursor: pointer; font-weight: 650; }
+    button:hover:not(:disabled) { border-color: #b7ffc9; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    button.primary { background: #b1f1bd; color: #112016; border-color: #b1f1bd; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 15px; }
+    .warning { color: #f2d89d; }
+    #status { min-height: 1.5em; margin-top: 12px; white-space: pre-wrap; }
+    #status.error { color: #ff9e95; }
+    .track-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; justify-content: space-between; }
+    .track-name { width: min(100%, 280px); }
+    canvas { display: block; width: 100%; height: 72px; background: #101713; border-radius: 6px; margin: 12px 0; }
+    .samples { display: flex; gap: 6px; flex-wrap: wrap; }
+    .sample { padding: 5px 8px; font-size: .78rem; }
+    .sample.warn { border-color: #dcaa50; color: #f2d89d; }
+    details { margin-top: 14px; }
+    summary { cursor: pointer; color: #cde4d1; }
+    ul { padding-left: 1.2em; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>OP-Z kit recorder</h1>
+  <p class="subtle">Four tracks. Twenty-four slices each. Ready for Ableton.</p>
+  <section class="panel">
+    <h2>1 / Prepare the OP-Z</h2>
+    <p>Choose the kits and unmute tracks 1–4, stop the sequencer, unlink tracks, disable the metronome and any master, tape or performance effects. Connect OP-Z over USB for MIDI and audio, or select the audio interface receiving its output.</p>
+    <p>On the OP-Z enable incoming MIDI, disable “channel one to active”, and set tracks 1–4 to MIDI channels 1–4. Use Chrome or Edge on localhost or HTTPS. Allow MIDI and microphone access. From the repository root, run <code>python3 -m http.server 8000 --directory packages/opz-nm2</code> and open <a href="http://localhost:8000/kit-recorder.html">localhost:8000/kit-recorder.html</a>.</p>
+    <p class="warning"><strong>Important:</strong> recording changes the current pattern’s track parameters and does not restore them. Use a disposable pattern or back up your settings. MIDI cannot bypass per-slice edits, master processing or external routing.</p>
+    <details>
+      <summary>What gets sent and captured</summary>
+      <p>On each drum track: pitch 64, reverse 0, filter 64, resonance 0, envelope offset 0, attack 0, hold 127, release 0, LFO depth 64, FX sends 0, pan 64, level 127, portamento 0, and note style 0. These are intended as neutral settings; check the result on your firmware. The device does not report confirmation or reliably restore previous values.</p>
+      <p>After sound starts, capture ends when both channels stay below the threshold for 50 ms. A slice with no sound within one second is omitted; sounds that never become quiet stop at the maximum length and are flagged. The note stays held until capture ends. A quiet gap can cut off later sounds, and background noise can prevent automatic stopping; adjust the threshold to suit your input.</p>
+      <p>Audio below the threshold is trimmed with 10 ms padding, then each non-silent stereo sample is peak-normalized to −1 dBFS and exported as 16-bit WAV at the input context’s sample rate. Amber labels flag clipping or the maximum length. Trimming may remove quiet tails; lower the threshold if needed.</p>
+      <p>Default first MIDI note 48 is a starting assumption, not a verified OP-Z mapping. Audition and adjust it to cover the intended 24 slices. Note names use C4 = MIDI 60. See the <a href="https://teenage.engineering/guides/op-z/midi" target="_blank" rel="noopener">MIDI guide</a>, <a href="https://teenage.engineering/guides/op-z/parameter-pages" target="_blank" rel="noopener">parameter chart</a>, and <a href="https://teenage.engineering/guides/op-z/tracks" target="_blank" rel="noopener">track guide</a>.</p>
+    </details>
+  </section>
+  <section class="panel">
+    <h2>2 / Connect &amp; record</h2>
+    <div class="actions">
+      <button id="connect-midi">Connect MIDI</button>
+      <button id="connect-audio">Find audio inputs</button>
+    </div>
+    <div class="grid" style="margin-top: 14px">
+      <label>MIDI output<select id="midi"><option value="">Connect MIDI first</option></select></label>
+      <label>Audio input<select id="audio"><option value="">Find audio inputs first</option></select></label>
+      <label>First MIDI note (24 consecutive)<input id="first-note" type="number" min="0" max="104" step="1" value="48"></label>
+      <label>Maximum per slice (seconds)<input id="duration" type="number" min="1" max="30" step="0.1" value="15"></label>
+      <label>Silence &amp; trim threshold (dBFS)<input id="threshold" type="number" min="-90" max="-20" step="1" value="-60"></label>
+    </div>
+    <div class="actions">
+      <button class="primary" id="record">Record all four tracks</button>
+      <button id="cancel" disabled>Cancel recording</button>
+      <span class="subtle">Keep this tab visible and avoid playing other sounds during capture.</span>
+    </div>
+    <p class="subtle">Capture stops after 50 ms of silence. The threshold must be above the input noise floor and below the sound's tail.</p>
+    <p class="warning">First note 48 is an unverified starting assumption. Check the resulting slices and adjust the range if necessary.</p>
+    <p class="subtle">If the browser hides device names, its permission-selected input stays open until recording or another search. Verify that the browser's microphone selector (or macOS default input) is set to OP-Z. Choose “Find audio inputs” again before another recording.</p>
+    <div id="status" role="status" aria-live="polite">Connect both devices to begin.</div>
+  </section>
+  <div id="tracks"></div>
+  <section class="panel">
+    <h2>3 / Export</h2>
+    <p class="subtle">Name all four kits. Each track gets its own folder and filenames like <code>opz_kit_C3.wav</code>. Click a slice above to hear the exported audio.</p>
+    <button id="download" class="primary">Download ZIP</button>
+  </section>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const trackNames = ['Kick', 'Snare', 'Perc', 'Sample'];
+const notes = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const results = Array.from({ length: 4 }, () => null);
+let midiAccess = null, recording = null, playbackContext = null, playbackSource = null;
+let permissionStream = null;
+const permissionInput = '__permission_selected_input__';
+const noteName = n => notes[n % 12] + (Math.floor(n / 12) - 1);
+const status = (text, error = false) => { $('status').textContent = text; $('status').classList.toggle('error', error); };
+const errorText = error => error instanceof Error ? error.message : String(error);
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal.aborted) return reject(new Error('Recording cancelled.'));
+  const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
+  function abort() { clearTimeout(timer); reject(new Error('Recording cancelled.')); }
+  signal.addEventListener('abort', abort, { once: true });
+});
+
+for (let i = 0; i < 4; i++) {
+  const section = document.createElement('section');
+  section.className = 'track';
+  section.innerHTML = `<div class="track-head"><h2>Track ${i + 1} / ${trackNames[i]}</h2><label class="track-name">Kit name<input id="name-${i}" placeholder="Enter kit name" maxlength="80"></label></div><canvas id="wave-${i}" width="1000" height="144" aria-label="Track ${i + 1} recording waveform"></canvas><div id="summary-${i}" class="subtle">Not recorded yet.</div><div id="samples-${i}" class="samples"></div>`;
+  $('tracks').append(section);
+}
+
+function populate(select, devices, placeholder, prefer) {
+  const previous = select.value;
+  select.replaceChildren(new Option(placeholder, ''));
+  for (const device of devices) select.add(new Option(device.name, device.id));
+  if (previous && devices.some(device => device.id === previous)) select.value = previous;
+  else {
+    const preferred = devices.find(device => /op[\s-]*z/i.test(device.name));
+    if (preferred && prefer) select.value = preferred.id;
+  }
+}
+function refreshMidi() {
+  if (!midiAccess) return;
+  populate($('midi'), [...midiAccess.outputs.values()].filter(p => p.state === 'connected').map(p => ({ id: p.id, name: p.name || 'Unnamed MIDI output' })), 'Select MIDI output', true);
+  if (recording && recording.output.state !== 'connected') {
+    recording.reason = 'MIDI output disconnected.';
+    recording.controller.abort();
+  }
+}
+$('connect-midi').addEventListener('click', async () => {
+  try {
+    if (!navigator.requestMIDIAccess) throw new Error('Web MIDI is unavailable. Use Chrome or Edge on localhost or HTTPS.');
+    midiAccess = await navigator.requestMIDIAccess();
+    midiAccess.onstatechange = refreshMidi;
+    refreshMidi();
+    status('MIDI connected. Select the OP-Z output and audio input.');
+  } catch (error) { status(`MIDI: ${errorText(error)}`, true); }
+});
+$('connect-audio').addEventListener('click', async () => {
+  let stream;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Audio input is unavailable. Use localhost or HTTPS.');
+    permissionStream?.getTracks().forEach(track => track.stop());
+    permissionStream = null;
+    $('audio').replaceChildren(new Option('Select audio input', ''));
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: { ideal: 2 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const track = stream.getAudioTracks()[0];
+    if (!track || track.readyState !== 'live') throw new Error('The browser did not provide a live audio input.');
+    const devices = (await navigator.mediaDevices.enumerateDevices())
+      .filter(d => d.kind === 'audioinput' && d.deviceId)
+      .map(d => ({ id: d.deviceId, name: d.label || 'Unnamed audio input' }));
+    const grantedId = track.getSettings().deviceId;
+    const granted = devices.find(device => device.id === grantedId);
+    if (granted && track.label && granted.name === 'Unnamed audio input') granted.name = track.label;
+    if (!granted) {
+      devices.push({ id: permissionInput, name: track.label ? `Permission-selected: ${track.label}` : 'Permission-selected input (name unavailable)' });
+      permissionStream = stream;
+      stream = null;
+      track.addEventListener('ended', () => {
+        if (permissionStream?.getAudioTracks().includes(track)) {
+          permissionStream = null;
+          $('audio').replaceChildren(new Option('Find audio inputs again', ''));
+          status('The permission-selected audio input disconnected. Find audio inputs again.', true);
+        }
+      }, { once: true });
+    }
+    populate($('audio'), devices, 'Select audio input', true);
+    if (permissionStream && !$('audio').value && devices.length === 1) $('audio').value = permissionInput;
+    if (permissionStream && !track.label) status('The browser hid the input name and ID. Verify that the permission-selected input is OP-Z before recording. It is available for one recording.', true);
+    else if (devices.some(device => device.name === 'Unnamed audio input')) status('Some input names are hidden. Select a known OP-Z input or check browser microphone permissions.', true);
+    else status('Audio inputs available. Select the OP-Z or its audio interface.');
+  } catch (error) { status(`Audio: ${errorText(error)}`, true); }
+  finally { stream?.getTracks().forEach(track => track.stop()); }
+});
+
+// The worklet captures without monitoring the input through the speakers.
+const workletCode = `
+class Capture extends AudioWorkletProcessor {
+  constructor() {
+    super(); this.active = false; this.listening = false; this.blocks = [];
+    this.port.onmessage = event => {
+      if (event.data.type === 'start') {
+        this.blocks = []; this.active = true; this.listening = false;
+        this.port.postMessage({ type: 'started' });
+      }
+      if (event.data.type === 'arm') {
+        this.threshold = event.data.threshold; this.maxFrames = Math.round(event.data.maxSeconds * sampleRate);
+        this.elapsed = 0; this.quiet = 0; this.heard = false; this.listening = true;
+        this.port.postMessage({ type: 'armed' });
+      }
+    };
+  }
+  finish(reason) {
+    this.active = false; this.listening = false;
+    const size = this.blocks.reduce((n, b) => n + b[0].length, 0);
+    const left = new Float32Array(size), right = new Float32Array(size);
+    let offset = 0;
+    for (const b of this.blocks) { left.set(b[0], offset); right.set(b[1], offset); offset += b[0].length; }
+    this.blocks = []; this.port.postMessage({ type: 'stopped', reason, left, right }, [left.buffer, right.buffer]);
+  }
+  process(inputs) {
+    if (this.active) {
+      const input = inputs[0];
+      if (input.length) {
+        const left = input[0], right = input[1] || left;
+        let count = left.length, reason = '';
+        if (this.listening) for (let i = 0; i < left.length; i++) {
+          this.elapsed++;
+          if (Math.max(Math.abs(left[i]), Math.abs(right[i])) >= this.threshold) {
+            this.heard = true; this.quiet = 0;
+          } else if (this.heard) this.quiet++;
+          if (this.heard && this.quiet >= Math.ceil(sampleRate * .05)) reason = 'silence';
+          else if (!this.heard && this.elapsed >= sampleRate) reason = 'no-signal';
+          else if (this.elapsed >= this.maxFrames) reason = 'limit';
+          if (reason) { count = i + 1; break; }
+        }
+        this.blocks.push([new Float32Array(left.subarray(0, count)), new Float32Array(right.subarray(0, count))]);
+        if (reason) this.finish(reason);
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('capture', Capture);`;
+
+function startCapture(node, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('Recording cancelled.'));
+    const timeout = setTimeout(() => finish(new Error('Audio capture stopped responding.')), 5000);
+    const onMessage = event => { if (event.data.type === 'started') finish(null); };
+    const onAbort = () => finish(new Error('Recording cancelled.'));
+    function finish(error, data) {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', onAbort);
+      node.port.removeEventListener('message', onMessage);
+      if (error) reject(error); else resolve(data);
+    }
+    node.port.addEventListener('message', onMessage);
+    signal.addEventListener('abort', onAbort, { once: true });
+    node.port.postMessage({ type: 'start' });
+  });
+}
+function captureUntilQuiet(node, output, channel, note, threshold, maxSeconds, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error('Recording cancelled.'));
+    const timeout = setTimeout(() => finish(new Error('Audio capture stopped responding.')), (maxSeconds + 5) * 1000);
+    const onMessage = event => {
+      if (event.data.type === 'armed') {
+        try { output.send([0x90 + channel, note, 127]); }
+        catch (error) { finish(error); }
+      } else if (event.data.type === 'stopped') finish(null, event.data);
+    };
+    const onAbort = () => finish(new Error('Recording cancelled.'));
+    function finish(error, data) {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', onAbort);
+      node.port.removeEventListener('message', onMessage);
+      if (error) reject(error); else resolve(data);
+    }
+    node.port.addEventListener('message', onMessage);
+    signal.addEventListener('abort', onAbort, { once: true });
+    node.port.postMessage({ type: 'arm', threshold: 10 ** (threshold / 20), maxSeconds });
+  });
+}
+function extract(left, right, rate, threshold, reason) {
+  if (!left.length || left.length !== right.length) throw new Error('No audio frames received from the input.');
+  if (reason === 'no-signal') return { silent: true };
+  const limit = 10 ** (threshold / 20);
+  let first = -1, last = -1, peak = 0;
+  for (let i = 0; i < left.length; i++) {
+    const value = Math.max(Math.abs(left[i]), Math.abs(right[i]));
+    peak = Math.max(peak, value);
+    if (value >= limit) { if (first < 0) first = i; last = i; }
+  }
+  if (first < 0) return { silent: true };
+  const padding = Math.round(rate * .01);
+  const start = Math.max(0, first - padding), end = Math.min(left.length, last + padding + 1);
+  const gain = 10 ** (-1 / 20) / peak;
+  const channels = [left.slice(start, end), right.slice(start, end)];
+  for (const channel of channels) for (let i = 0; i < channel.length; i++) channel[i] *= gain;
+  return { channels, peak, clipped: peak >= .999, tail: reason === 'limit' };
+}
+function drawWave(index, slices) {
+  const canvas = $(`wave-${index}`), context = canvas.getContext('2d');
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  const width = canvas.width / slices.length;
+  context.fillStyle = '#9ee5ac';
+  slices.forEach((slice, index) => {
+    if (slice.silent) return;
+    const channel = slice.channels[0];
+    for (let x = 0; x < width - 2; x++) {
+      const from = Math.floor(x * channel.length / width), to = Math.max(from + 1, Math.floor((x + 1) * channel.length / width));
+      let peak = 0;
+      for (let j = from; j < to && j < channel.length; j++) peak = Math.max(peak, Math.abs(channel[j]), Math.abs(slice.channels[1][j]));
+      context.fillRect(index * width + x, 72 - peak * 64, 1, Math.max(1, peak * 128));
+    }
+  });
+}
+function renderTrack(index) {
+  const result = results[index], container = $(`samples-${index}`);
+  container.replaceChildren();
+  if (!result) return;
+  drawWave(index, result.slices);
+  const silent = result.slices.filter(s => s.silent).length;
+  const warnings = result.slices.filter(s => s.clipped || s.tail).length;
+  $(`summary-${index}`).textContent = `${24 - silent} samples · ${silent} silent/omitted · ${warnings} flagged · ${result.rate} Hz`;
+  result.slices.forEach((slice, offset) => {
+    const button = document.createElement('button');
+    const note = result.first + offset;
+    button.className = `sample${slice.clipped || slice.tail ? ' warn' : ''}`;
+    button.textContent = `${noteName(note)} · ${note}${slice.silent ? ' / silent' : ''}`;
+    button.disabled = slice.silent;
+    button.title = [slice.clipped && 'Input clipped; reduce input level and rerecord', slice.tail && 'Maximum length reached; increase it or adjust the silence threshold'].filter(Boolean).join('. ') || 'Play normalized sample';
+    button.addEventListener('click', () => { if (!recording) playSample(slice, result.rate).catch(error => status(`Playback: ${errorText(error)}`, true)); });
+    container.append(button);
+  });
+}
+async function playSample(slice, rate) {
+  playbackContext ||= new AudioContext();
+  await playbackContext.resume();
+  playbackSource?.stop();
+  const buffer = playbackContext.createBuffer(2, slice.channels[0].length, rate);
+  slice.channels.forEach((channel, index) => buffer.copyToChannel(channel, index));
+  playbackSource = playbackContext.createBufferSource();
+  playbackSource.buffer = buffer;
+  playbackSource.connect(playbackContext.destination);
+  playbackSource.onended = () => { if (playbackSource === source) playbackSource = null; };
+  const source = playbackSource;
+  source.start();
+}
+
+const controls = ['connect-midi', 'connect-audio', 'midi', 'audio', 'first-note', 'duration', 'threshold', 'record', 'download'];
+function setRecording(active) {
+  for (const id of controls) $(id).disabled = active;
+  $('cancel').disabled = !active;
+}
+$('cancel').addEventListener('click', () => recording?.controller.abort());
+window.addEventListener('pagehide', () => {
+  if (!recording || recording.output.state !== 'connected') return;
+  try {
+    if (recording.channel !== null && recording.note !== null) recording.output.send([0x80 + recording.channel, recording.note, 0]);
+    if (recording.channel !== null) recording.output.send([0xb0 + recording.channel, 120, 0]);
+  } catch (error) { console.error('MIDI cleanup failed:', error); }
+});
+$('record').addEventListener('click', async () => {
+  if (recording) return;
+  const first = Number($('first-note').value), duration = Number($('duration').value), threshold = Number($('threshold').value);
+  const output = midiAccess?.outputs.get($('midi').value), audioId = $('audio').value;
+  if (!output || output.state !== 'connected' || !audioId) return status('Select a connected MIDI output and audio input.', true);
+  if (!$('first-note').value || !Number.isInteger(first) || first < 0 || first > 104 || !$('duration').value || !Number.isFinite(duration) || duration < 1 || duration > 30 || !$('threshold').value || !Number.isFinite(threshold) || threshold < -90 || threshold > -20) return status('Check the note, maximum length, and silence threshold.', true);
+  const controller = new AbortController(), signal = controller.signal;
+  recording = { controller, output, reason: '', channel: null, note: null };
+  setRecording(true);
+  if (playbackSource) { playbackSource.stop(); playbackSource = null; }
+  let stream, context, node, source, workletUrl, activeChannel = null, activeNote = null;
+  try {
+    context = new AudioContext();
+    await context.resume();
+    if (audioId === permissionInput) {
+      if (!permissionStream || permissionStream.getAudioTracks()[0]?.readyState !== 'live') throw new Error('The permission-selected input is no longer available. Find audio inputs again.');
+      stream = permissionStream;
+      permissionStream = null;
+    } else {
+      permissionStream?.getTracks().forEach(track => track.stop());
+      permissionStream = null;
+      [...$('audio').options].find(option => option.value === permissionInput)?.remove();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: audioId }, channelCount: { ideal: 2 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    }
+    if (signal.aborted) throw new Error('Recording cancelled.');
+    const audioTrack = stream.getAudioTracks()[0];
+    audioTrack.addEventListener('ended', () => { if (recording) { recording.reason = 'Audio input disconnected.'; controller.abort(); } }, { once: true });
+    workletUrl = URL.createObjectURL(new Blob([workletCode], { type: 'text/javascript' }));
+    await context.audioWorklet.addModule(workletUrl);
+    node = new AudioWorkletNode(context, 'capture');
+    node.port.start();
+    source = context.createMediaStreamSource(stream);
+    source.connect(node);
+    node.connect(context.destination);
+    const settings = audioTrack.getSettings();
+    const mono = settings.channelCount === 1 ? ' Input reports mono.' : '';
+    const params = [[1,64],[2,0],[3,64],[4,0],[5,0],[6,0],[7,127],[8,0],[9,64],[13,0],[14,0],[15,64],[16,127],[17,0],[18,0]];
+    const staged = [];
+    for (let track = 0; track < 4; track++) {
+      activeChannel = track;
+      recording.channel = track;
+      for (const [cc, value] of params) output.send([0xb0 + track, cc, value]);
+      await sleep(250, signal);
+      const slices = [];
+      for (let offset = 0; offset < 24; offset++) {
+        const note = first + offset;
+        status(`Recording track ${track + 1}/4 · ${noteName(note)} (${offset + 1}/24).${mono}`);
+        output.send([0xb0 + track, 120, 0]);
+        await sleep(150, signal);
+        await startCapture(node, signal);
+        await sleep(50, signal);
+        activeNote = note;
+        recording.note = note;
+        const captured = await captureUntilQuiet(node, output, track, note, threshold, duration, signal);
+        output.send([0x80 + track, note, 0]);
+        activeNote = null;
+        recording.note = null;
+        slices.push(extract(captured.left, captured.right, context.sampleRate, threshold, captured.reason));
+      }
+      staged.push({ slices, rate: context.sampleRate, first });
+    }
+    staged.forEach((result, track) => { results[track] = result; renderTrack(track); });
+    status(`Recording complete.${mono} Review silent or flagged slices before export.`);
+  } catch (error) {
+    status(`${recording?.reason || errorText(error)} Previous completed recordings were kept.`, true);
+  } finally {
+    try {
+      if (activeChannel !== null && output.state === 'connected') {
+        if (activeNote !== null) output.send([0x80 + activeChannel, activeNote, 0]);
+        output.send([0xb0 + activeChannel, 120, 0]);
+      }
+    } catch (error) { status(`MIDI cleanup failed: ${errorText(error)}`, true); }
+    source?.disconnect(); node?.disconnect();
+    stream?.getTracks().forEach(track => track.stop());
+    if (audioId === permissionInput && stream) $('audio').replaceChildren(new Option('Find audio inputs again', ''));
+    if (workletUrl) URL.revokeObjectURL(workletUrl);
+    if (context) {
+      try { await context.close(); }
+      catch (error) { status(`Audio cleanup failed: ${errorText(error)}`, true); }
+    }
+    recording = null;
+    setRecording(false);
+  }
+});
+
+function wav(slice, rate) {
+  const length = slice.channels[0].length, buffer = new ArrayBuffer(44 + length * 4), view = new DataView(buffer);
+  const text = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
+  text(0, 'RIFF'); view.setUint32(4, 36 + length * 4, true); text(8, 'WAVE'); text(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 2, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 4, true); view.setUint16(32, 4, true); view.setUint16(34, 16, true);
+  text(36, 'data'); view.setUint32(40, length * 4, true);
+  for (let i = 0; i < length; i++) for (let channel = 0; channel < 2; channel++) {
+    const value = Math.max(-1, Math.min(1, slice.channels[channel][i]));
+    view.setInt16(44 + i * 4 + channel * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+  }
+  return new Uint8Array(buffer);
+}
+function crc32(data) {
+  let crc = ~0;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (~crc) >>> 0;
+}
+function zip(entries) {
+  const parts = [], central = [], encoder = new TextEncoder();
+  let offset = 0;
+  for (const entry of entries) {
+    const name = encoder.encode(entry.name), crc = crc32(entry.data);
+    const local = new Uint8Array(30 + name.length), l = new DataView(local.buffer);
+    l.setUint32(0, 0x04034b50, true); l.setUint16(4, 20, true); l.setUint16(12, 33, true);
+    l.setUint32(14, crc, true); l.setUint32(18, entry.data.length, true); l.setUint32(22, entry.data.length, true); l.setUint16(26, name.length, true); local.set(name, 30);
+    const header = new Uint8Array(46 + name.length), h = new DataView(header.buffer);
+    h.setUint32(0, 0x02014b50, true); h.setUint16(4, 20, true); h.setUint16(6, 20, true); h.setUint16(14, 33, true);
+    h.setUint32(16, crc, true); h.setUint32(20, entry.data.length, true); h.setUint32(24, entry.data.length, true); h.setUint16(28, name.length, true); h.setUint32(42, offset, true); header.set(name, 46);
+    parts.push(local, entry.data); central.push(header); offset += local.length + entry.data.length;
+  }
+  const size = central.reduce((sum, part) => sum + part.length, 0);
+  const end = new Uint8Array(22), view = new DataView(end.buffer);
+  view.setUint32(0, 0x06054b50, true); view.setUint16(8, entries.length, true); view.setUint16(10, entries.length, true);
+  view.setUint32(12, size, true); view.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: 'application/zip' });
+}
+$('download').addEventListener('click', () => {
+  try {
+    if (results.some(result => !result)) throw new Error('Record all four tracks before exporting.');
+    const names = trackNames.map((_, i) => $(`name-${i}`).value.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, ''));
+    if (names.some(name => !name)) throw new Error('Enter a usable kit name for each track.');
+    const entries = [];
+    results.forEach((result, track) => result.slices.forEach((slice, i) => {
+      if (!slice.silent) entries.push({ name: `track_${track + 1}_${trackNames[track].toLowerCase()}/opz_${names[track]}_${noteName(result.first + i)}.wav`, data: wav(slice, result.rate) });
+    }));
+    if (!entries.length) throw new Error('All slices are silent; there is no audio to export.');
+    const url = URL.createObjectURL(zip(entries)), link = document.createElement('a');
+    link.href = url; link.download = 'opz-kits.zip'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    status(`ZIP ready: ${entries.length} WAV files. Silent slices were omitted.`);
+  } catch (error) { status(`Export: ${errorText(error)}`, true); }
+});
+</script>
+</body>
+</html>
