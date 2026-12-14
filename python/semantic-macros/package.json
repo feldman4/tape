@@ -1,0 +1,15 @@
+{
+  "name": "semantic-macros",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "deploy": "node scripts/deploy.mjs",
+    "verify": "node scripts/verify.mjs",
+    "logs": "node scripts/logs.mjs",
+    "rpc": "node scripts/rpc.mjs",
+    "reload": "node scripts/reload.mjs",
+    "integration": "node scripts/integration.mjs",
+    "ui": "node scripts/ui-server.mjs",
+    "test": "python3 -m unittest discover -s tests -p 'test_*.py' && node --test tests/*.test.mjs"
+  }
+}
