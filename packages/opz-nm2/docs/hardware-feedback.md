@@ -16,14 +16,15 @@ for the scope of these observations.
 
 - [ ] Automatic connection and reconnection
 - [x] C1 relative encoder output felt much better than absolute output.
-- [ ] C1 track 1 mixer controls with channel one to active disabled.
-- [ ] C1 mixer, filters, mute groups and tilt
-- [ ] C2 drum kits, note adjustment, repeat and latch
-- [ ] C2 beat-aligned straight/triplet repeat, speed direction and groove against OP-Z MIDI clock
-- [ ] C2 stopped-transport velocity and duration audition, limited to once per 400 ms
+- [x] C1 track 1 mixer controls with channel one to active disabled.
+- [x] C1 mixer, filters, mute groups and tilt
+- [x] C2 drum kits, note adjustment, repeat and latch
+- [x] C2 beat-aligned straight/triplet repeat, speed direction and groove against OP-Z MIDI clock
+- [x] C2 stopped-transport velocity and duration audition, limited to once per 400 ms
 - [x] C2 learns OP-Z notes after starting and stopping the sequencer.
 - [ ] C3 performance FX
 - [ ] C4 scene learning and crossfade
+- [ ] C4 scene capture from two patterns and timed program-change/CC feedback
 - [ ] OP-Z MIDI forwarding and mixer/scene offsets through IAC to Ableton
 - [ ] C5 guitar controls
 - [ ] OP-Z state sync

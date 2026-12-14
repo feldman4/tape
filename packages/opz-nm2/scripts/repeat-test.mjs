@@ -23,7 +23,7 @@ const drums = {
   },
 };
 let changes = 0;
-const repeat = new Repeat(drums, () => ({}), () => null, clock, () => changes++);
+const repeat = new Repeat(drums, () => ({}), () => [], clock, () => changes++);
 assert.equal(repeat.subdivision, '1/8');
 repeat.start(1, false);
 repeat.pulse(47, 120, now);

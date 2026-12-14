@@ -1,6 +1,7 @@
 export type DrumPad = { note: number | null; channel: number; velocity: number; duration: number };
 export type Kits = DrumPad[][];
 type Send = (bytes: number[]) => boolean;
+export type DrumTarget = { name: string; send: Send | null };
 
 export const minDrumDuration = 2;
 export const maxDrumDuration = 1000;
@@ -36,27 +37,30 @@ export function validKits(value: unknown): value is Kits {
 
 export class Drums {
   kit = 0;
-  private readonly playing = new Map<number, { channel: number; note: number; send: Send; timer: ReturnType<typeof setTimeout> | null }>();
+  private readonly playing = new Map<number, { channel: number; note: number; targets: DrumTarget[]; timer: ReturnType<typeof setTimeout> | null }>();
 
-  constructor(private readonly notify: (message: string) => void) {}
+  constructor(private readonly notify: (message: string) => void, private readonly noteKind = 'drum') {}
 
   isPlaying(button: number) { return this.playing.has(button); }
 
-  trigger(button: number, pad: DrumPad, send: Send | null): boolean {
-    if (this.playing.has(button)) { this.notify('Release the previous drum note before retriggering it.'); return false; }
+  trigger(button: number, pad: DrumPad, targets: DrumTarget[], hold = false): boolean {
+    if (this.playing.has(button)) { this.notify(`Release the previous ${this.noteKind} note before retriggering it.`); return false; }
     if (pad.note === null) { this.notify(`Kit ${this.kit + 1}, button ${button} has no note assigned.`); return false; }
-    if (!send) { this.notify('Select a connected OP-Z output before playing drums.'); return false; }
     if ([...this.playing.values()].some(active => active.channel === pad.channel && active.note === pad.note)) {
-      this.notify('That drum note is already held by another button.');
+      this.notify(`That ${this.noteKind} note is already held by another button.`);
       return false;
     }
-    if (!send([0x90 + pad.channel - 1, pad.note, pad.velocity])) {
-      this.notify('Could not send drum note-on.');
-      return false;
+    const sent: DrumTarget[] = [];
+    const failed: string[] = [];
+    for (const target of targets) {
+      if (target.send?.([0x90 + pad.channel - 1, pad.note, pad.velocity])) sent.push(target);
+      else failed.push(target.name);
     }
-    const active = { channel: pad.channel, note: pad.note, send, timer: null as ReturnType<typeof setTimeout> | null };
+    if (failed.length) this.notify(`Could not send ${this.noteKind} note-on to ${failed.join(' and ')}. Check the output selection.`);
+    if (!sent.length) return false;
+    const active = { channel: pad.channel, note: pad.note, targets: sent, timer: null as ReturnType<typeof setTimeout> | null };
     this.playing.set(button, active);
-    active.timer = setTimeout(() => this.release(button), pad.duration);
+    if (!hold) active.timer = setTimeout(() => this.release(button), pad.duration);
     return true;
   }
 
@@ -65,8 +69,9 @@ export class Drums {
     if (!active) return true;
     if (active.timer !== null) clearTimeout(active.timer);
     active.timer = null;
-    if (!active.send([0x80 + active.channel - 1, active.note, 0])) {
-      this.notify('Could not release a drum note. Reconnect its output and use Release notes.');
+    active.targets = active.targets.filter(target => !target.send?.([0x80 + active.channel - 1, active.note, 0]));
+    if (active.targets.length) {
+      this.notify(`Could not release a ${this.noteKind} note on ${active.targets.map(target => target.name).join(' and ')}. Reconnect its output and use Release notes.`);
       return false;
     }
     this.playing.delete(button);

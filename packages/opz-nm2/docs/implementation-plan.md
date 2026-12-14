@@ -1,8 +1,8 @@
 # OP-Z NM2 implementation plan
 
 OP-Z NM2 will be a separate browser app alongside OP-Z Pads, using the
-[manual](MANUAL.md) and [rendered lookbook](lookbook.html) as behavioral and
-visual references.
+[manual](MANUAL.md), [implementation notes](implementation-notes.md), and
+[rendered lookbook](lookbook.html) as behavioral and visual references.
 
 **Status:** A preview implements port selection, manufacturer-default input
 decoding, mode display, configurable drum notes and calibration sync. Looping
@@ -12,7 +12,7 @@ latch and groove choices, using the sampler's shared tempo detector.
 Configurable C3 kits support permanent and held-only absolute CC values with
 explicit restoration handling.
 Experimental C4 scenes support OP-Z-feedback learning, stored offsets and an
-on-screen and encoder-R crossfade control. OP-Z MIDI is forwarded to a
+on-screen and slow/fast encoder crossfade controls. OP-Z MIDI is forwarded to a
 configurable IAC output with C1 tilt and C4 scene offsets applied there.
 Tilt faders use measured calibration, configured filter
 CCs and explicit reset/cleanup behavior.

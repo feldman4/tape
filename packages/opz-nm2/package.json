@@ -14,6 +14,7 @@
     "test:repeat": "node --experimental-strip-types scripts/repeat-test.mjs",
     "test:fx": "node --experimental-strip-types scripts/fx-test.mjs",
     "test:scenes": "node --experimental-strip-types scripts/scenes-test.mjs",
+    "test:automation": "node --experimental-strip-types scripts/automation-test.mjs",
     "test:tilt": "node --experimental-strip-types scripts/tilt-test.mjs"
   },
   "dependencies": {

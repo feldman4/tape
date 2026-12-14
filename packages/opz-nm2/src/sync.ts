@@ -1,19 +1,30 @@
+import { OpzState } from './opz-state.ts';
+
 type Timer = ReturnType<typeof setTimeout>;
 export type SyncClock = {
   set(callback: () => void, delay: number): Timer;
   clear(timer: Timer): void;
+  now(): number;
 };
-const clock: SyncClock = { set: (callback, delay) => setTimeout(callback, delay), clear: timer => clearTimeout(timer) };
+const clock: SyncClock = {
+  set: (callback, delay) => setTimeout(callback, delay),
+  clear: timer => clearTimeout(timer),
+  now: () => performance.now(),
+};
 const values = () => Array.from({ length: 16 }, () => Array<number | null>(16).fill(null));
+export const syncCompleteMessage = 'Sync commands sent.';
 
 export class OpzSync {
-  readonly observed = values();
+  readonly state = new OpzState();
+  readonly observed = this.state.observed;
   readonly lastSent = values();
   pattern: number | null = null;
   private timer: Timer | null = null;
+  private timeout: Timer | null = null;
   private expected: number | null = null;
   private running = false;
   get isRunning() { return this.running; }
+  get observedCount() { return this.state.observedCount; }
   private readonly send: (bytes: number[]) => boolean;
   private readonly notify: (message: string) => void;
   private readonly timerClock: SyncClock;
@@ -29,23 +40,21 @@ export class OpzSync {
   }
 
   receive(data: Uint8Array) {
-    const [status, a, b] = data;
+    const [status, a] = data;
     if (data.length === 2 && status >= 0xc0 && status <= 0xc9 && a <= 15) {
       const pattern = (status & 15) * 16 + a;
       if (this.running && pattern !== this.expected) {
         this.cancel('OP-Z sync cancelled: unexpected pattern change. Check the OP-Z pattern manually.');
       }
       this.pattern = pattern;
-      this.clearObserved();
-    } else if (data.length === 3 && status >= 0xb0 && status <= 0xbf &&
-      a >= 1 && a <= 16 && b <= 127) {
-      this.observed[status & 15][a - 1] = b;
     }
+    this.state.receive(data);
   }
 
   recordSent(channel: number, cc: number, value: number) {
     if (channel >= 1 && channel <= 16 && cc >= 1 && cc <= 16) {
       this.lastSent[channel - 1][cc - 1] = value;
+      this.state.recordSent(channel, cc, value);
     }
   }
 
@@ -57,9 +66,16 @@ export class OpzSync {
     }
     const previous = this.pattern;
     this.pattern = null;
-    this.clearObserved();
+    this.state.markStale();
     this.running = true;
     this.expected = 159;
+    const deadline = this.timerClock.now() + 3000;
+    const timedOut = () => {
+      if (this.timerClock.now() < deadline) return false;
+      this.invalidate();
+      this.cancel('OP-Z sync timed out; parameter state is unknown. Check the OP-Z pattern manually.');
+      return true;
+    };
     if (!this.send([0xc9, 15])) {
       this.running = false;
       this.expected = null;
@@ -67,11 +83,18 @@ export class OpzSync {
       return;
     }
     if (!this.running) return;
+    if (timedOut()) return;
+    this.timeout = this.timerClock.set(() => {
+      this.timeout = null;
+      this.invalidate();
+      this.cancel('OP-Z sync timed out; parameter state is unknown. Check the OP-Z pattern manually.');
+    }, deadline - this.timerClock.now());
     this.notify('Sync started. Calibration pattern selection is not confirmed.');
     this.timer = this.timerClock.set(() => {
       this.timer = null;
       for (let channel = 0; channel < 16; channel++) {
         for (let cc = 1; cc <= 16; cc++) {
+          if (timedOut()) return;
           if (!this.send([0xb0 + channel, cc, 1])) {
             this.invalidate();
             this.cancel('OP-Z sync failed during calibration; parameter state is unknown.');
@@ -83,17 +106,20 @@ export class OpzSync {
       }
       this.timer = this.timerClock.set(() => {
         this.timer = null;
+        if (timedOut()) return;
         this.expected = previous;
         this.pattern = null;
-        this.clearObserved();
+        this.state.markStale();
         if (!this.send([0xc0 + Math.floor(previous / 16), previous % 16])) {
           this.cancel('OP-Z sync failed to return to the working pattern. Select it manually.');
           return;
         }
         if (!this.running) return;
+        if (this.timeout !== null) this.timerClock.clear(this.timeout);
+        this.timeout = null;
         this.running = false;
         this.expected = null;
-        this.notify('Sync commands sent. Pattern switch and restored values require OP-Z feedback.');
+        this.notify(syncCompleteMessage);
       }, 300);
     }, 300);
   }
@@ -101,7 +127,9 @@ export class OpzSync {
   cancel(message = 'OP-Z sync cancelled. Check the OP-Z pattern manually.') {
     if (!this.running) return;
     if (this.timer !== null) this.timerClock.clear(this.timer);
+    if (this.timeout !== null) this.timerClock.clear(this.timeout);
     this.timer = null;
+    this.timeout = null;
     this.expected = null;
     this.running = false;
     this.pattern = null;
@@ -115,9 +143,9 @@ export class OpzSync {
   }
 
   private invalidate() {
-    this.clearObserved();
+    this.state.clear();
     for (const row of this.lastSent) row.fill(null);
   }
 
-  private clearObserved() { for (const row of this.observed) row.fill(null); }
 }
+

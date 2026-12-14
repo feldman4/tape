@@ -1,6 +1,5 @@
-import type { DrumPad, Drums } from './drums';
+import type { DrumPad, DrumTarget, Drums } from './drums';
 
-type Send = (bytes: number[]) => boolean;
 type Timer = ReturnType<typeof setTimeout>;
 export type RepeatClock = { set(callback: () => void, delay: number): Timer; clear(timer: Timer): void; now(): number };
 const clock: RepeatClock = { set: (callback, delay) => setTimeout(callback, delay), clear: timer => clearTimeout(timer), now: () => performance.now() };
@@ -18,15 +17,15 @@ export class Repeat {
   private readonly active = new Map<number, { latched: boolean; timer: Timer | null }>();
   private readonly drums: Drums;
   private readonly pad: (button: number) => DrumPad;
-  private readonly sender: () => Send | null;
+  private readonly targets: () => DrumTarget[];
   private readonly timerClock: RepeatClock;
   private readonly changed: () => void;
 
-  constructor(drums: Drums, pad: (button: number) => DrumPad, sender: () => Send | null,
+  constructor(drums: Drums, pad: (button: number) => DrumPad, targets: () => DrumTarget[],
     timerClock: RepeatClock = clock, changed: () => void = () => {}) {
     this.drums = drums;
     this.pad = pad;
-    this.sender = sender;
+    this.targets = targets;
     this.timerClock = timerClock;
     this.changed = changed;
   }
@@ -57,7 +56,7 @@ export class Repeat {
       state.timer = null;
       const play = () => {
         state.timer = null;
-        if (!this.drums.release(button) || !this.drums.trigger(button, this.pad(button), this.sender())) {
+        if (!this.drums.release(button) || !this.drums.trigger(button, this.pad(button), this.targets())) {
           this.active.delete(button);
           this.changed();
         }

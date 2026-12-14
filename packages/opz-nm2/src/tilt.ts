@@ -1,4 +1,5 @@
 import type { FilterMap } from './mixer';
+import type { OpzState } from './opz-state';
 
 export type AxisCalibration = { min: number; center: number; max: number; reverse: boolean };
 export type TiltCalibration = { X: AxisCalibration; Y: AxisCalibration };
@@ -35,11 +36,11 @@ export function normalizeTilt(value: number, axis: AxisCalibration): number {
 export class Tilt {
   enabled = false;
   readonly velocity = { X: 0, Y: 0 };
-  private readonly base = new Map<string, number>();
   private readonly offsets = new Map<string, number>();
   private readonly applied = new Map<string, { base: number; value: number; send: Send }>();
   private readonly warned = new Set<string>();
   private held: number[] = [];
+  private yKnown = false;
   private timer: Timer | null = null;
   private readonly sender: () => Send | null;
   private readonly opzSender: () => Send | null;
@@ -47,37 +48,50 @@ export class Tilt {
   private readonly notify: (message: string) => void;
   private readonly changed: () => void;
   private readonly timerClock: TiltClock;
+  private readonly state: OpzState;
   get hasPending() { return this.applied.size > 0; }
 
   constructor(sender: () => Send | null, opzSender: () => Send | null, filters: () => FilterMap, notify: (message: string) => void,
-    changed: () => void, timerClock: TiltClock = clock) {
+    changed: () => void, state: OpzState, timerClock: TiltClock = clock) {
     this.sender = sender; this.opzSender = opzSender; this.filters = filters; this.notify = notify; this.changed = changed; this.timerClock = timerClock;
+    this.state = state;
   }
   input(axis: 'X' | 'Y', value: number, calibration: TiltCalibration) {
     this.velocity[axis] = normalizeTilt(value, calibration[axis]);
-    if (!this.velocity.X && !this.velocity.Y) this.stop(); else this.schedule();
+    if (axis === 'Y') {
+      this.yKnown = true;
+      if (this.enabled) this.applyLevels(this.held);
+    }
+    if (!this.velocity.X) this.stop(); else this.schedule();
   }
   context(buttons: number[], enabled: boolean) {
+    const added = enabled ? buttons.filter(button => !this.enabled || !this.held.includes(button)) : [];
     this.held = buttons;
     this.enabled = enabled;
-    if (!enabled) { this.velocity.X = 0; this.velocity.Y = 0; }
-    if (!enabled || !buttons.length || (!this.velocity.X && !this.velocity.Y)) this.stop();
+    if (!enabled) { this.velocity.X = 0; this.velocity.Y = 0; this.yKnown = false; }
+    else if (this.yKnown && added.length) this.applyLevels(added);
+    if (!enabled || !buttons.length || !this.velocity.X) this.stop();
     else this.schedule();
   }
   observe(data: Uint8Array): boolean {
     const [status, cc, value] = data;
     if (data.length === 2 && status >= 0xc0 && status <= 0xcf && cc <= 127) {
       if (this.applied.size) this.notify('OP-Z pattern changed; tilt offsets were discarded without restoring the previous pattern.');
-      this.base.clear(); this.offsets.clear(); this.applied.clear(); this.warned.clear();
+      this.offsets.clear(); this.applied.clear(); this.warned.clear();
       return false;
     }
     if (data.length !== 3 || status < 0xb0 || status > 0xbf || cc < 1 || cc > 16 || value > 127) return false;
     const channel = (status & 15) + 1;
     const id = key(channel, cc);
-    this.base.set(id, value);
     this.warned.delete(id);
     const active = this.applied.get(id);
     if (active) active.base = value;
+    if (cc === 16 && this.enabled && this.yKnown && this.held.some(button => tracks[button - 1] === channel)) {
+      if (this.velocity.Y || this.offsets.has(id)) {
+        this.sendValue(channel, cc, value, this.levelOffset(value), true);
+        return true;
+      }
+    }
     if (this.offsets.has(id)) {
       this.sendValue(channel, cc, value, this.offsets.get(id) ?? 0, true);
       return true;
@@ -89,7 +103,7 @@ export class Tilt {
     const send = this.opzSender();
     if (!send) { this.warn(id, 'Select a connected OP-Z output before adjusting the parameter.'); return false; }
     if (!send([0xb0 + channel - 1, cc, value])) { this.warn(id, `Could not send parameter ${id} to OP-Z.`); return false; }
-    this.base.set(id, value);
+    this.state.recordSent(channel, cc, value);
     this.warned.delete(id);
     return true;
   }
@@ -103,20 +117,17 @@ export class Tilt {
         this.warn(id, `Could not send relative mixer parameter ${id}.`);
         return false;
       }
-      const base = this.base.get(id);
+      const base = this.state.estimatedValue(channel, cc);
       if (base === undefined) continue;
       const nextBase = Math.max(0, Math.min(127, base + step));
-      this.base.set(id, nextBase);
+      this.state.recordSent(channel, cc, nextBase);
       const active = this.applied.get(id);
       if (active) active.base = nextBase;
     }
     this.warned.delete(id);
     return true;
   }
-  baseValue(channel: number, cc: number): number | undefined { return this.base.get(key(channel, cc)); }
-  rememberBase(channel: number, cc: number, value: number) {
-    if (cc >= 1 && cc <= 16) this.base.set(key(channel, cc), value);
-  }
+  baseValue(channel: number, cc: number): number | undefined { return this.state.estimatedValue(channel, cc); }
   output(channel: number, cc: number): number | null { return this.applied.get(key(channel, cc))?.value ?? null; }
   private sendValue(channel: number, cc: number, base: number, offset: number, force = false): boolean {
     const id = key(channel, cc);
@@ -130,7 +141,6 @@ export class Tilt {
       return false;
     }
     this.warned.delete(id);
-    this.base.set(id, base);
     if (bounded) this.offsets.set(id, bounded); else this.offsets.delete(id);
     if (value !== base) this.applied.set(id, { base, value, send }); else this.applied.delete(id);
     return true;
@@ -138,27 +148,36 @@ export class Tilt {
   private warn(id: string, message: string) {
     if (!this.warned.has(id)) { this.warned.add(id); this.notify(message); }
   }
+  private levelOffset(base: number): number {
+    return this.velocity.Y > 0 ? -this.velocity.Y * base : -this.velocity.Y * (127 - base);
+  }
+  private applyLevels(buttons: number[]) {
+    for (const button of buttons) {
+      const channel = tracks[button - 1];
+      const id = key(channel, 16);
+      if (!this.velocity.Y && !this.offsets.has(id)) continue;
+      const base = this.state.estimatedValue(channel, 16);
+      if (base === undefined) { this.warn(id, `Observe OP-Z parameter ${id} before using tilt.`); continue; }
+      this.sendValue(channel, 16, base, this.levelOffset(base));
+    }
+  }
   private step() {
     for (const button of this.held) {
       const channel = tracks[button - 1];
       const filter = this.filters()[button - 1];
-      const motions: [number | null, number][] = [
-        [16, this.velocity.Y],
-        [this.velocity.X < 0 ? filter.lpf : filter.hpf, this.velocity.X],
-      ];
-      for (const [cc, velocity] of motions) {
-        if (!velocity) continue;
-        if (cc === null) { this.warn(`${channel}:filter`, `Assign filter CCs for track ${channel} before using X tilt.`); continue; }
-        const id = key(channel, cc);
-        const base = this.base.get(id);
-        if (base === undefined) { this.warn(id, `Observe OP-Z parameter ${id} before using tilt.`); continue; }
-        this.sendValue(channel, cc, base, (this.offsets.get(id) ?? 0) + velocity * 3.2);
-      }
+      const velocity = this.velocity.X;
+      if (!velocity) continue;
+      const cc = velocity < 0 ? filter.lpf : filter.hpf;
+      if (cc === null) { this.warn(`${channel}:filter`, `Assign filter CCs for track ${channel} before using X tilt.`); continue; }
+      const id = key(channel, cc);
+      const base = this.state.estimatedValue(channel, cc);
+      if (base === undefined) { this.warn(id, `Observe OP-Z parameter ${id} before using tilt.`); continue; }
+      this.sendValue(channel, cc, base, (this.offsets.get(id) ?? 0) + velocity * 3.2);
     }
     this.changed();
   }
   private schedule() {
-    if (this.timer !== null || !this.enabled || !this.held.length || (!this.velocity.X && !this.velocity.Y)) return;
+    if (this.timer !== null || !this.enabled || !this.held.length || !this.velocity.X) return;
     this.timer = this.timerClock.set(() => {
       this.timer = null;
       this.step();
@@ -184,5 +203,5 @@ export class Tilt {
     }
     return success;
   }
-  invalidate() { this.base.clear(); this.warned.clear(); }
+  invalidate() { this.warned.clear(); }
 }

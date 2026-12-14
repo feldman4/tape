@@ -1,33 +1,47 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Engine, type Mode } from './engine';
+import { Engine, sceneButtons, type Mode } from './engine';
 import { controls, decode, EncoderDeltas, type Control } from './input';
-import { OpzSync } from './sync';
+import { OpzSync, syncCompleteMessage } from './sync';
 import { adjustDuration, Drums, emptyKits, maxDrumDuration, minDrumDuration, validKits, type DrumPad, type Kits } from './drums';
 import { Repeat } from './repeat';
 import { TempoDetector } from '../../opz-sampler/src/midi/tempo';
+import { defaultSettings as defaultSamplerSettings } from '../../opz-sampler/src/sampler/settings';
 import { Fx, emptyFxKits, validFxKits, type FxKits, type FxPad } from './fx';
-import { Scenes, emptyScenes, validScenes, type SceneProject } from './scenes';
-import { emptyFilters, validFilters, type FilterMap } from './mixer';
+import { Scenes, emptyScenes, removeExtraScenes, renumberScenes, validScenes, type SceneProject } from './scenes';
+import { defaultFilters, emptyFilters, validFilters, type FilterMap } from './mixer';
 import { Tilt, defaultCalibration } from './tilt';
+import { Automation, emptyAutomation, validAutomation, type AutomationHistory } from './automation';
 
 const storageKey = 'opz-nm2:settings:v1';
 const projectKey = 'opz-nm2:project:v1';
 const fxKey = 'opz-nm2:fx:v1';
 const sceneKey = 'opz-nm2:scenes:v1';
+const automationKey = 'opz-nm2:automation:v1';
 const mixerKey = 'opz-nm2:mixer:v1';
 const calibration = defaultCalibration();
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const trackNames = ['kick', 'snare', 'perc', 'sample', 'bass', 'lead', 'arp', 'chord',
+  'fx1', 'fx2', 'tape', 'master', 'perform', 'module', 'lights', 'motion'];
+const trackNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16];
+const samplerDefaults = defaultSamplerSettings();
+const samplerControls = [
+  { label: 'OFF', name: 'Count-in off', note: samplerDefaults.countInOffNote },
+  { label: 'ON', name: 'Count-in on', note: samplerDefaults.countInOnNote },
+  { label: 'DEL', name: 'Delete', note: samplerDefaults.deleteNote },
+  { label: 'TAKE', name: 'Finalize take', note: samplerDefaults.takeModeNote },
+];
+const muteDoubleTapWindow = 400;
 const noteName = (note: number) => `${noteNames[note % 12]}${Math.floor(note / 12) - 1}`;
 const names: Record<Mode, string> = {
   C1: 'MIXER', C2: 'DRUM KIT', C3: 'PERFORMANCE FX', C4: 'CROSSFADE', C5: 'GUITAR',
 };
 const hints: Record<Mode, [string, string][]> = {
-  C1: [['C1', 'MUTE GRP'], ['TRK', 'TRACKS'], ['ALT', 'RESET'], ['XY', 'TILT']],
+  C1: [['ALT + BTN', 'MUTE GROUP'], ['TRK / C1 + ALT', 'MUTE'], ['TRK / C1 + ALT ×2', 'UNMUTE'], ['ALT + Y ↕', 'RESET FADERS'], ['XY', 'TILT']],
   C2: [['BTN', 'NOTE'], ['C2 + BTN', 'KIT'], ['ALT + BTN', 'REPEAT'], ['BTN + ALT', 'LATCH'], ['HOLD BTN + L', 'VELOCITY'], ['HOLD BTN + R', 'DURATION'], ['ALT + L', 'SPEED'], ['ALT + R', 'GROOVE']],
   C3: [['HOLD BTN', 'FX'], ['C3 + BTN', 'KIT'], ['HOLD BTN + L', 'DEPTH · PERMANENT'], ['HOLD BTN + R', 'DEPTH · WHILE HELD']],
-  C4: [['L + SCENE', 'ASSIGN L'], ['R + SCENE', 'ASSIGN R'], ['ALT + SCENE', 'CLEAR'], ['ALT + L/R', 'UNASSIGN']],
-  C5: [['C5', 'CHANNEL 14 / 15 / 16'], ['HOLD BTN + L/R', 'ASSIGN CC']],
+  C4: [['HOLD SCENE', 'PREVIEW'], ['L + SCENE', 'ASSIGN L'], ['R + SCENE', 'ASSIGN R'], ['L + R / R + L', 'COPY'], ['ALT + SCENE', 'CLEAR'], ['ALT + L/R', 'UNASSIGN'], ['ENC 1 / 2', 'SLOW / FAST'], ['HOLD REC', 'RECORD'], ['TAP REC', 'UNDO / REDO'], ['PLAY / STOP', 'AUTOMATION']],
+  C5: [['C5', 'CHANNEL 14 / 15 / 16'], ['OFF / ON', 'COUNT-IN'], ['DEL / TAKE', 'SAMPLER'], ['HOLD BTN + L/R', 'ASSIGN CC']],
 };
 
 type SavedSettings = { inputId: string; feedbackId: string; outputId: string; iacId: string; theme: 'dark' | 'light'; mixerSpeed: number };
@@ -98,19 +112,41 @@ function readScenes(): { project: SceneProject; error: string } {
     if (!raw) return { project: emptyScenes(), error: '' };
     const value: unknown = JSON.parse(raw);
     if (typeof value !== 'object' || value === null || !('version' in value) ||
-      value.version !== 1 || !('project' in value) || !validScenes(value.project)) {
+      (value.version !== 1 && value.version !== 2 && value.version !== 3) ||
+      !('project' in value) || !validScenes(value.project, value.version === 3 ? 8 : 10)) {
       return { project: emptyScenes(), error: 'Invalid scene project; saved scenes were not loaded or overwritten.' };
     }
-    return { project: value.project, error: '' };
+    const project = value.version === 1 ? renumberScenes(value.project) :
+      value.version === 2 ? removeExtraScenes(value.project) : value.project;
+    if (value.version !== 3) {
+      try { localStorage.setItem(sceneKey, JSON.stringify({ version: 3, project })); }
+      catch { return { project, error: 'Could not save the migrated NM2 scene project.' }; }
+    }
+    return { project, error: '' };
   } catch {
     return { project: emptyScenes(), error: 'Could not read the NM2 scene project.' };
+  }
+}
+
+function readAutomation(): { history: AutomationHistory; error: string } {
+  try {
+    const raw = localStorage.getItem(automationKey);
+    if (!raw) return { history: emptyAutomation(), error: '' };
+    const value: unknown = JSON.parse(raw);
+    if (typeof value !== 'object' || value === null || !('version' in value) ||
+        value.version !== 1 || !('history' in value) || !validAutomation(value.history)) {
+      return { history: emptyAutomation(), error: 'Invalid crossfader automation; saved automation was not loaded or overwritten.' };
+    }
+    return { history: value.history, error: '' };
+  } catch {
+    return { history: emptyAutomation(), error: 'Could not read crossfader automation.' };
   }
 }
 
 function readFilters(): { filters: FilterMap; error: string } {
   try {
     const raw = localStorage.getItem(mixerKey);
-    if (!raw) return { filters: emptyFilters(), error: '' };
+    if (!raw) return { filters: defaultFilters(), error: '' };
     const value: unknown = JSON.parse(raw);
     if (typeof value !== 'object' || value === null || !('version' in value) ||
       value.version !== 1 || !('filters' in value) || !validFilters(value.filters)) {
@@ -122,10 +158,13 @@ function readFilters(): { filters: FilterMap; error: string } {
   }
 }
 
-function Dial({ label, value }: { label: string; value: number | null }) {
+function Dial({ label, base, offset }: { label: string; base: number | null; offset: number | null }) {
+  const value = offset ?? base;
   if (value === null) return <span aria-label={`${label} unknown`}>—</span>;
-  return <span className="dial" role="img" aria-label={`${label} ${value}`}>
-    <span style={{ transform: `rotate(${value / 127 * 270 - 135}deg)` }} />
+  const angle = (amount: number) => `rotate(${amount / 127 * 270 - 135}deg)`;
+  return <span className="dial" role="img" aria-label={`${label} ${value}${offset !== null && base !== null ? `, OP-Z base ${base}` : ''}`}>
+    {offset !== null && base !== null && <span className="dial-base" style={{ transform: angle(base) }} />}
+    <span style={{ transform: angle(value) }} />
   </span>;
 }
 
@@ -146,17 +185,58 @@ function RepeatMarker() {
   </svg>;
 }
 
+function SceneOffsets({ scenes }: { scenes: Scenes }) {
+  const project = scenes.project;
+  const preview = scenes.previewedScene;
+  const tracks = new Map<number, Map<number, Record<'L' | 'R', number | null>>>();
+  for (const side of ['L', 'R'] as const) {
+    const scene = preview === null ? project.assignments[side] : side === 'L' ? preview : null;
+    if (scene === null) continue;
+    for (const { channel, cc, offset } of project.scenes[scene - 1]) {
+      let parameters = tracks.get(channel);
+      if (!parameters) { parameters = new Map(); tracks.set(channel, parameters); }
+      let offsets = parameters.get(cc);
+      if (!offsets) { offsets = { L: null, R: null }; parameters.set(cc, offsets); }
+      offsets[side] = offset;
+    }
+  }
+  const format = (offset: number | null) => offset === null ? '—' : offset > 0 ? `+${offset}` : String(offset);
+  if (!tracks.size) return <p className="subtle scene-empty">{preview === null ?
+    'No offsets in assigned scenes.' : `Previewing scene ${preview}. No offsets in this scene.`}</p>;
+  return <>
+    {preview !== null && <p className="subtle">Previewing scene {preview}.</p>}
+    <table className={`scene-offsets${preview === null ? ' scene-offsets--assigned' : ''}`} aria-label="Scene offsets">
+    {preview === null && <colgroup><col /><col /><col /><col /></colgroup>}
+    <thead><tr>{preview === null && <th scope="col">L</th>}
+      <th scope="col" className="scene-track">TRACK</th><th scope="col" className="scene-cc">CC</th>
+      <th scope="col">{preview === null ? 'R' : 'OFFSET'}</th></tr></thead>
+    {[...tracks].sort(([a], [b]) => a - b).map(([track, parameters]) =>
+      <tbody key={track}>
+        {[...parameters].sort(([a], [b]) => a - b).map(([cc, offsets], index) =>
+          <tr key={cc} className={!scenes.isFresh(track, cc) ? 'unobserved' : undefined}>
+            {preview === null && <td>{format(offsets.L)}</td>}
+            {index === 0 && <th scope="rowgroup" rowSpan={parameters.size}>{track} ({trackNames[track - 1]})</th>}
+            <th scope="row" aria-label={`CC ${cc}${!scenes.isFresh(track, cc) ? ', not currently observed' : ''}`}>{cc}</th>
+            <td>{format(preview === null ? offsets.R : offsets.L)}</td>
+          </tr>)}
+      </tbody>)}
+    </table>
+  </>;
+}
+
 export default function App() {
   const engine = useRef(new Engine()).current;
   const encoders = useRef(new EncoderDeltas()).current;
   const keyboardHeld = useRef(new Set<Control>()).current;
   const muteButtons = useRef(new Set<number>()).current;
   const kitButtons = useRef(new Set<number>()).current;
-  const resetButtons = useRef(new Set<number>()).current;
+  const lastMuteTap = useRef<{ time: number; tracks: string } | null>(null);
+  const resetTiltLatched = useRef(false);
   const initial = useRef(readSettings()).current;
   const initialProject = useRef(readKits()).current;
   const initialFx = useRef(readFxKits()).current;
   const initialScenes = useRef(readScenes()).current;
+  const initialAutomation = useRef(readAutomation()).current;
   const initialFilters = useRef(readFilters()).current;
   const [kits, setKits] = useState(initialProject.kits);
   const kitsRef = useRef(kits);
@@ -174,6 +254,7 @@ export default function App() {
   const [ports, setPorts] = useState<MIDIInput[]>([]);
   const [outputs, setOutputs] = useState<MIDIOutput[]>([]);
   const nm2Match = ports.find(port => /^nm2 1\.3$/i.test(port.name ?? '')) ??
+    ports.find(port => /\bnm2(?:\s|$)/i.test(port.name ?? '') && !/\bbluetooth\b/i.test(port.name ?? '')) ??
     ports.find(port => /\bnm2(?:\s|$)/i.test(port.name ?? ''));
   const inputId = preferences.inputId || (nm2Match?.id !== preferences.feedbackId ? nm2Match?.id : '') || '';
   const feedbackId = preferences.feedbackId || ports.find(port => port.id !== inputId && /\bop-z\b/i.test(port.name ?? ''))?.id || '';
@@ -185,6 +266,7 @@ export default function App() {
   const opzOutput = outputs.find(port => port.id === outputId);
   const iacOutput = outputs.find(port => port.id === iacId);
   const [notice, setNotice] = useState(engine.message);
+  const [patternLog, setPatternLog] = useState('');
   const [storageError, setStorageError] = useState(initial.error);
   const [projectError, setProjectError] = useState(initialProject.error);
   const projectErrorRef = useRef(projectError);
@@ -192,6 +274,8 @@ export default function App() {
   const fxErrorRef = useRef(fxError);
   const [sceneError, setSceneError] = useState(initialScenes.error);
   const sceneErrorRef = useRef(sceneError);
+  const [automationError, setAutomationError] = useState(initialAutomation.error);
+  const automationErrorRef = useRef(automationError);
   const [mixerError, setMixerError] = useState(initialFilters.error);
   const mixerErrorRef = useRef(mixerError);
   const transport = useRef<'unknown' | 'running' | 'stopped'>('unknown');
@@ -214,18 +298,26 @@ export default function App() {
   const outputRef = useRef<MIDIOutput | null>(null);
   const midiRequest = useRef<Promise<MIDIAccess> | null>(null);
   outputRef.current = opzOutput ?? null;
+  const resumeScenes = useRef<() => void>(() => {});
   const syncRef = useRef<OpzSync | null>(null);
   if (!syncRef.current) {
     syncRef.current = new OpzSync(bytes => {
       const output = outputRef.current;
       if (!output || output.state !== 'connected') return false;
       try { output.send(bytes); return true; } catch { return false; }
-    }, message => { setNotice(message); refresh(); });
+    }, message => {
+      if (!syncRef.current?.isRunning) resumeScenes.current();
+      setNotice(message);
+      refresh();
+    });
   }
   const sync = syncRef.current;
   const drumsRef = useRef<Drums | null>(null);
   if (!drumsRef.current) drumsRef.current = new Drums(message => { setNotice(message); refresh(); });
   const drums = drumsRef.current;
+  const samplerNotesRef = useRef<Drums | null>(null);
+  if (!samplerNotesRef.current) samplerNotesRef.current = new Drums(message => { setNotice(message); refresh(); }, 'sampler control');
+  const samplerNotes = samplerNotesRef.current;
   const drumSender = useRef<() => ((bytes: number[]) => boolean) | null>(() => null);
   drumSender.current = () => {
     const outputId = selected.outputId;
@@ -271,13 +363,18 @@ export default function App() {
         }
       } else iacWarning.current = false;
   }, []);
+  const drumTargets = () => [
+    { name: 'OP-Z', send: drumSender.current() },
+    { name: 'IAC', send: iacSender.current() },
+  ];
   const repeatRef = useRef<Repeat | null>(null);
   if (!repeatRef.current) repeatRef.current = new Repeat(drums,
-    button => kitsRef.current[drums.kit][button - 1], () => drumSender.current(), undefined, refresh);
+    button => kitsRef.current[drums.kit][button - 1], drumTargets, undefined, refresh);
   const repeat = repeatRef.current;
   const fxRef = useRef<Fx | null>(null);
-  if (!fxRef.current) fxRef.current = new Fx(message => { setNotice(message); refresh(); });
+  if (!fxRef.current) fxRef.current = new Fx(message => { setNotice(message); refresh(); }, sync.state);
   const fx = fxRef.current;
+  const tiltRef = useRef<Tilt | null>(null);
   const scenesRef = useRef<Scenes | null>(null);
   if (!scenesRef.current) {
     const opzSender = () => {
@@ -290,27 +387,51 @@ export default function App() {
     };
     scenesRef.current = new Scenes(initialScenes.project, () => iacSender.current(), opzSender,
       message => { setNotice(message); refresh(); }, () => {
-        try { localStorage.setItem(sceneKey, JSON.stringify({ version: 1, project: scenesRef.current?.project })); }
+        try { localStorage.setItem(sceneKey, JSON.stringify({ version: 3, project: scenesRef.current?.project })); }
         catch {
           const error = 'Could not save the NM2 scene project; changes will not persist.';
           sceneErrorRef.current = error;
           setSceneError(error);
         }
         refresh();
-      });
+      }, sync.state, (channel, cc) => tiltRef.current?.output(channel, cc) ?? null);
     engine.assignments = { ...initialScenes.project.assignments };
   }
   const scenes = scenesRef.current;
-  const tiltRef = useRef<Tilt | null>(null);
-  if (!tiltRef.current) tiltRef.current = new Tilt(() => iacSender.current(), () => {
+  const automationRef = useRef<Automation | null>(null);
+  if (!automationRef.current) automationRef.current = new Automation(initialAutomation.history,
+    position => scenes.move(position),
+    history => {
+      try { localStorage.setItem(automationKey, JSON.stringify({ version: 1, history })); }
+      catch {
+        const error = 'Could not save crossfader automation; changes will not persist.';
+        automationErrorRef.current = error;
+        setAutomationError(error);
+      }
+    }, message => { setNotice(message); refresh(); }, refresh);
+  const automation = automationRef.current;
+  const moveCrossfade = useCallback((position: number) => {
+    if (position === scenes.project.position) return;
+    automation.move(position);
+    scenes.move(position);
+  }, [automation, scenes]);
+  useEffect(() => () => automation.stop(), [automation]);
+  if (!tiltRef.current) tiltRef.current = new Tilt(() => iacSender.current() ? bytes => scenes.sendTilt(bytes) : null, () => {
     const send = drumSender.current();
     return send ? (bytes: number[]) => {
       if (!send(bytes)) return false;
       sync.recordSent((bytes[0] & 15) + 1, bytes[1], bytes[2]);
       return true;
     } : null;
-  }, () => filtersRef.current, message => { setNotice(message); refresh(); }, refresh);
+  }, () => filtersRef.current, message => { setNotice(message); refresh(); }, refresh, sync.state);
   const tilt = tiltRef.current;
+  resumeScenes.current = () => {
+    if (outputRef.current && feedbackInput && iacSender.current() &&
+        !sceneErrorRef.current && !tilt.hasPending && !fx.hasPending && !scenes.hasPending) {
+      scenes.enabled = true;
+      scenes.apply();
+    }
+  };
   useEffect(() => { document.documentElement.dataset.theme = selected.theme; }, [selected.theme]);
   const saveKits = useCallback((next: Kits) => {
     if (projectErrorRef.current) {
@@ -344,10 +465,15 @@ export default function App() {
   }, []);
 
   const process = useCallback((event: NonNullable<ReturnType<typeof decode>>) => {
+    if (sync.isRunning) return;
     const previousMode = engine.mode;
     const previousMessage = engine.message;
     const previousAssignments = { ...engine.assignments };
+    const previousPreview = engine.previewScene;
     const before = [...engine.held];
+    if (event.type === 'button' && (typeof event.control === 'number' || event.control === 'C1') &&
+        (event.down ? !before.includes(event.control) : before.includes(event.control))) lastMuteTap.current = null;
+    if (event.type === 'button' && event.control === 'ALT' && !event.down) resetTiltLatched.current = false;
     const startRepeat = (button: number, latched: boolean) => {
       if (transport.current !== 'running' || clockPosition.current === null) {
         setNotice('Start the OP-Z sequencer to synchronize note repeat.');
@@ -355,16 +481,12 @@ export default function App() {
         setNotice('Waiting for a stable OP-Z MIDI clock to synchronize note repeat.');
       } else repeat.start(button, latched);
     };
-    if (sync.isRunning && (event.type === 'encoder' || event.type === 'tilt' ||
-      (event.type === 'button' && event.down && typeof event.control === 'number'))) {
-      sync.cancel('OP-Z sync cancelled by controller input. Check the OP-Z pattern manually.');
-    }
     if (event.type === 'button' && !event.down) {
       if (typeof event.control === 'number') {
         muteButtons.delete(event.control);
         kitButtons.delete(event.control);
-        resetButtons.delete(event.control);
         fx.release(event.control);
+        samplerNotes.release(event.control);
         if (repeat.isActive(event.control)) {
           if (!repeat.isLatched(event.control)) repeat.stop(event.control);
         } else drums.release(event.control);
@@ -375,32 +497,55 @@ export default function App() {
       engine.syncRequested = false;
       if (!outputRef.current || !feedbackInput) {
         setNotice('Select connected OP-Z input and output ports before syncing.');
+      } else if (transport.current !== 'running') {
+        setNotice('Start the OP-Z sequencer and enable MIDI transport output before syncing.');
       } else {
         tilt.context([], false);
         if (tilt.reset() && fx.releaseAll() && scenes.release()) {
+          if (automation.recording) automation.end();
+          automation.stop();
+          scenes.enabled = false;
           sync.start();
-          if (sync.isRunning) { tilt.invalidate(); fx.invalidate(); scenes.invalidate(); }
+          if (sync.isRunning) {
+            engine.clearHeld();
+            muteButtons.clear();
+            kitButtons.clear();
+            lastMuteTap.current = null;
+            resetTiltLatched.current = false;
+            tilt.invalidate(); scenes.invalidate();
+            refresh();
+            return;
+          }
         }
       }
     } else if (previousMode !== engine.mode) {
       sync.cancel();
       repeat.stopAll();
       drums.releaseAll();
+      samplerNotes.releaseAll();
       fx.releaseAll();
       if (previousMode === 'C1') { tilt.context([], false); tilt.reset(); }
-      if (previousMode === 'C4') { scenes.release(); scenes.enabled = false; }
-      if (engine.mode === 'C4' && outputRef.current && feedbackInput && iacSender.current() &&
-          !sceneErrorRef.current && !tilt.hasPending && !fx.hasPending) {
-        scenes.enabled = true;
-        scenes.apply();
-      }
+      if (previousMode === 'C4') scenes.leave();
       muteButtons.clear();
       kitButtons.clear();
-      resetButtons.clear();
+      lastMuteTap.current = null;
+      resetTiltLatched.current = false;
     } else if (engine.message !== previousMessage) {
       setNotice(engine.message);
     }
     if (engine.mode === 'C4' && previousMode === 'C4') {
+      if (event.type === 'button' && event.down && !before.includes(event.control) &&
+          (event.control === 2 || event.control === 3) &&
+          !before.includes('ALT') && !before.includes('C4') &&
+          !before.some(control => typeof control === 'number' && !(event.control === 3 && control === 2 && automation.recording))) {
+        if (automationErrorRef.current || sceneErrorRef.current) setNotice('Cannot use automation while saved automation or scenes are invalid or unreadable.');
+        else if (event.control === 2) automation.begin(scenes.project.position);
+        else automation.toggle();
+      }
+      if (previousPreview !== engine.previewScene && !sync.isRunning) {
+        if (sceneErrorRef.current && engine.previewScene !== null) setNotice('Cannot preview scenes while the stored scene project is invalid or unreadable.');
+        else scenes.preview(engine.previewScene);
+      }
       for (const side of ['L', 'R'] as const) {
         if (previousAssignments[side] !== engine.assignments[side]) {
           if (sceneErrorRef.current) {
@@ -410,8 +555,11 @@ export default function App() {
         }
       }
       if (engine.sceneCleared !== null) {
+        const time = performance.now();
+        const recentPatterns = scenes.recentPatterns(time);
+        setPatternLog(recentPatterns ? `Recent patterns: ${recentPatterns}` : '');
         if (sceneErrorRef.current) setNotice('Cannot change scenes while the stored scene project is invalid or unreadable.');
-        else scenes.clear(engine.sceneCleared);
+        else scenes.clear(engine.sceneCleared, time);
         engine.sceneCleared = null;
       }
       if (event.type === 'button' && typeof event.control === 'number') {
@@ -422,20 +570,41 @@ export default function App() {
         } else if (event.down) scenes.end();
       } else if (event.type === 'button' && event.control === 'ALT' && event.down) scenes.end();
     }
-    if (event.type === 'button' && event.down && event.control === 'C1' && before.includes('ALT')) {
-      if (tilt.reset()) setNotice('All mixer virtual faders reset.');
+    if (event.type === 'button' && event.control === 2 && !event.down && automation.recording) automation.end();
+    if (event.type === 'button' && event.down && event.control === 'ALT' &&
+      engine.mode === 'C1' && !before.includes('ALT')) {
+      const tracks = before.includes('C1') ? Array.from({ length: 16 }, (_, index) => index + 1) :
+        before.filter((control): control is number => typeof control === 'number' &&
+          !muteButtons.has(control) && !kitButtons.has(control)).map(control => trackNumbers[control - 1]).sort((a, b) => a - b);
+      if (tracks.length) {
+        const now = performance.now();
+        const key = tracks.join(',');
+        const previous = lastMuteTap.current;
+        const unmute = previous !== null && previous.tracks === key &&
+          now >= previous.time && now - previous.time <= muteDoubleTapWindow;
+        lastMuteTap.current = null;
+        const output = outputRef.current;
+        if (!output || output.state !== 'connected') setNotice('Select a connected OP-Z output before muting tracks.');
+        else {
+          const failed: number[] = [];
+          for (const track of tracks) {
+            try { output.send([0xb0 + track - 1, 53, unmute ? 0 : 1]); }
+            catch { failed.push(track); }
+          }
+          if (failed.length) setNotice(`Could not ${unmute ? 'unmute' : 'mute'} track${failed.length === 1 ? '' : 's'} ${failed.join(', ')}.`);
+          else {
+            if (!unmute) lastMuteTap.current = { time: now, tracks: key };
+            setNotice(`${unmute ? 'Unmute' : 'Mute'} sent for track${tracks.length === 1 ? '' : 's'} ${tracks.join(', ')}.`);
+          }
+        }
+      } else lastMuteTap.current = null;
     } else if (event.type === 'button' && event.down && typeof event.control === 'number' &&
-      engine.mode === 'C1' && before.includes('ALT') && !before.includes(event.control)) {
-      resetButtons.add(event.control);
-      if (tilt.reset([1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16][event.control - 1])) {
-        setNotice('Track virtual faders reset.');
-      }
-    } else if (event.type === 'button' && event.down && typeof event.control === 'number' &&
-      engine.mode === 'C1' && before.includes('C1') && !before.includes('ALT') &&
-      !before.includes(event.control) && event.control <= 10) {
+      engine.mode === 'C1' && before.includes('ALT') &&
+      !before.includes(event.control)) {
       muteButtons.add(event.control);
       const output = outputRef.current;
-      if (!output || output.state !== 'connected') setNotice('Select a connected OP-Z output before selecting a mute group.');
+      if (event.control > 10) setNotice('Mute groups are available on buttons 1–10.');
+      else if (!output || output.state !== 'connected') setNotice('Select a connected OP-Z output before selecting a mute group.');
       else {
         try {
           output.send([0xb0, 55, event.control - 1]);
@@ -456,7 +625,7 @@ export default function App() {
       } else if (before.includes('ALT')) {
         startRepeat(event.control, false);
       } else {
-        drums.trigger(event.control, kitsRef.current[drums.kit][event.control - 1], drumSender.current());
+        drums.trigger(event.control, kitsRef.current[drums.kit][event.control - 1], drumTargets());
       }
     } else if (event.type === 'button' && event.down && typeof event.control === 'number' &&
       engine.mode === 'C3' && before.includes('C3') && !before.includes(event.control)) {
@@ -465,6 +634,12 @@ export default function App() {
         fx.kit = event.control - 1;
         setNotice(`FX kit ${event.control} selected.`);
       }
+    } else if (event.type === 'button' && event.down && typeof event.control === 'number' &&
+      engine.mode === 'C5' && event.control <= samplerControls.length && !before.includes(event.control) &&
+      !before.includes('ALT') && !before.includes('C5')) {
+      const control = samplerControls[event.control - 1];
+      samplerNotes.trigger(event.control, { note: control.note, channel: engine.channel, velocity: 100, duration: 250 },
+        [{ name: 'IAC', send: iacSender.current() }], true);
     } else if (event.type === 'button' && event.control === 'ALT' && event.down &&
       engine.mode === 'C2' && before.some(control => typeof control === 'number')) {
       for (const control of before) if (typeof control === 'number') startRepeat(control, true);
@@ -474,7 +649,7 @@ export default function App() {
       const delta = encoderDelta;
       showEncoderDirection(event.encoder, delta);
       const tracks = before.filter((control): control is number => typeof control === 'number' &&
-        !muteButtons.has(control) && !kitButtons.has(control) && !resetButtons.has(control));
+        !muteButtons.has(control) && !kitButtons.has(control));
       const sendControl = (channel: number, cc: number) => {
         const base = tilt.baseValue(channel, cc);
         if (base === undefined) {
@@ -483,7 +658,6 @@ export default function App() {
         }
         const value = clamp(base + delta, 0, 127);
         if (!tilt.setBase(channel, cc, value)) return false;
-        fx.observe(new Uint8Array([0xb0 + channel - 1, cc, value]));
         return true;
       };
       if (engine.mode === 'C2' && before.includes('ALT')) {
@@ -495,22 +669,19 @@ export default function App() {
           setNotice(`Repeat groove ${Math.round(repeat.groove * 100)}%.`);
         }
       } else if (engine.mode === 'C1' && tracks.length && !before.includes('ALT')) {
-        const trackNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16];
         for (const track of tracks) {
           const mapping = filtersRef.current[track - 1];
           const cc = before.includes('C1') ? (event.encoder === 'L' ? mapping.lpf : mapping.hpf) :
             (event.encoder === 'L' ? 15 : 16);
           if (cc === null) { setNotice(`Assign the ${event.encoder === 'L' ? 'LPF' : 'HPF'} CC for track ${trackNumbers[track - 1]} in settings.`); continue; }
-          if (scenes.hasPending || fx.hasPending) { setNotice('Restore pending FX and scenes before adjusting the mixer.'); break; }
+          if (fx.hasPending) { setNotice('Restore pending FX before adjusting the mixer.'); break; }
           const channel = trackNumbers[track - 1];
           const sent = tilt.adjustRelative(channel, cc, delta * mixerSpeedRef.current);
-          const base = tilt.baseValue(channel, cc);
-          if (base !== undefined) fx.observe(new Uint8Array([0xb0 + channel - 1, cc, base]));
           if (!sent) break;
         }
       } else if (engine.mode === 'C5' && tracks.length === 0 && !before.includes('C5') && !before.includes('ALT')) {
         const cc = engine.guitar[event.encoder];
-        if (tilt.hasPending || fx.hasPending || scenes.hasPending) setNotice('Restore pending mixer, FX and scenes before sending guitar CCs.');
+        if (tilt.hasPending || fx.hasPending) setNotice('Restore pending mixer and FX before sending guitar CCs.');
         else if (cc !== null) sendControl(engine.channel, cc);
       } else if (engine.mode === 'C2' && tracks.length && !before.includes('C2') && !before.includes('ALT')) {
         const previousKit = kitsRef.current[drums.kit];
@@ -529,13 +700,13 @@ export default function App() {
             const pad = next[drums.kit][track - 1];
             if (pad.note === null || repeat.isActive(track) ||
                 (pad.velocity === previous.velocity && pad.duration === previous.duration)) continue;
-            if (drums.release(track) && drums.trigger(track, pad, drumSender.current())) auditioned = true;
+            if (drums.release(track) && drums.trigger(track, pad, [{ name: 'IAC', send: iacSender.current() }])) auditioned = true;
           }
           if (auditioned) lastDrumAudition.current = now;
         }
       } else if (engine.mode === 'C3' && tracks.length && !before.includes('C3') && !before.includes('ALT')) {
-        if (tilt.hasPending || scenes.hasPending) {
-          setNotice('Restore pending mixer and scenes before adjusting FX.');
+        if (tilt.hasPending) {
+          setNotice('Restore pending mixer before adjusting FX.');
           refresh();
           return;
         }
@@ -557,27 +728,35 @@ export default function App() {
           const value = clamp(current + delta, 0, 127);
           if (!fx.adjust(track, pad, event.encoder, value, tracked)) break;
           if (event.encoder === 'L') {
-            tilt.rememberBase(pad.channel, pad.cc, value);
             const next = fxKitsRef.current.map((kit, kitIndex) => kitIndex !== fx.kit ? kit :
               kit.map((item, index) => index === track - 1 ? { ...item, value } : item));
             if (!saveFxKits(next)) break;
           }
         }
-      } else if (engine.mode === 'C4' && event.encoder === 'R' &&
-        tracks.length === 0 && !before.includes('C4') && !before.includes('ALT')) {
+      } else if (engine.mode === 'C4' &&
+        tracks.every(track => track === 2 && automation.recording) && !before.includes('C4') && !before.includes('ALT')) {
         if (sceneErrorRef.current) setNotice('Cannot change scenes while the stored scene project is invalid or unreadable.');
-        else scenes.move(clamp(scenes.project.position + delta, 0, 127));
+        else moveCrossfade(clamp(scenes.project.position + delta * (event.encoder === 'L' ? 1 : 4), 0, 127));
       }
     }
     if (event.type === 'tilt' && engine.mode === 'C1') {
+      if (event.axis === 'Y' && engine.held.includes('ALT')) {
+        const distance = event.value - calibration.Y.center;
+        const range = distance < 0 ? calibration.Y.center - calibration.Y.min : calibration.Y.max - calibration.Y.center;
+        if (Math.abs(distance) < range * 0.9) resetTiltLatched.current = false;
+        else if (!resetTiltLatched.current && tilt.reset()) {
+          resetTiltLatched.current = true;
+          setNotice('All mixer virtual faders reset.');
+        }
+      }
       tilt.input(event.axis, event.value, calibration);
     }
     const tiltTracks = engine.held.filter((control): control is number =>
-      typeof control === 'number' && !muteButtons.has(control) && !kitButtons.has(control) && !resetButtons.has(control));
+      typeof control === 'number' && !muteButtons.has(control) && !kitButtons.has(control));
     tilt.context(tiltTracks, engine.mode === 'C1' && !mixerErrorRef.current &&
-      !engine.held.includes('ALT') && !engine.held.includes('C1') && !sync.isRunning && !fx.hasPending && !scenes.hasPending);
+      !engine.held.includes('ALT') && !engine.held.includes('C1') && !sync.isRunning && !fx.hasPending);
     refresh();
-  }, [engine, encoders, showEncoderDirection, refresh, sync, feedbackInput, drums, repeat, saveKits, saveFxKits, muteButtons, kitButtons, resetButtons, fx, scenes, tilt]);
+  }, [engine, encoders, showEncoderDirection, refresh, sync, feedbackInput, drums, samplerNotes, repeat, saveKits, saveFxKits, muteButtons, kitButtons, fx, scenes, tilt, automation, moveCrossfade]);
 
   const receive = useCallback((data: Uint8Array) => {
     const event = decode(data);
@@ -600,6 +779,7 @@ export default function App() {
     const timers = encoderTimers.current;
     const input = nm2Input;
     engine.clearHeld();
+    scenes.leave();
     refresh();
     if (!input) {
       setNotice(selected.inputId ? 'Selected NM2 input is disconnected. Waiting for it to reconnect.' : 'Waiting for an NM2 input.');
@@ -608,11 +788,10 @@ export default function App() {
     input.onmidimessage = event => {
       if (event.data) receive(event.data);
     };
-    if (engine.mode === 'C4' && feedbackInput && iacSender.current() &&
-      outputRef.current && !sceneErrorRef.current && !tilt.hasPending && !fx.hasPending) scenes.enabled = true;
     setNotice(`Listening to ${input.name || 'unnamed input'}.`);
     return () => {
       input.onmidimessage = null;
+      if (automation.recording) automation.end();
       encoders.reset();
       for (const side of ['L', 'R'] as const) {
         if (timers[side] !== null) clearTimeout(timers[side]);
@@ -622,18 +801,18 @@ export default function App() {
       engine.clearHeld();
       muteButtons.clear();
       kitButtons.clear();
-      resetButtons.clear();
+      lastMuteTap.current = null;
+      resetTiltLatched.current = false;
       sync.cancel();
       repeat.stopAll();
       drums.releaseAll();
+      samplerNotes.releaseAll();
       fx.releaseAll();
-      scenes.release();
-      scenes.enabled = false;
       tilt.context([], false);
       tilt.reset();
       tilt.invalidate();
     };
-  }, [access, nm2Input, selected.inputId, feedbackInput, engine, encoders, receive, refresh, sync, drums, repeat, muteButtons, kitButtons, resetButtons, fx, scenes, tilt]);
+  }, [access, nm2Input, selected.inputId, feedbackInput, engine, encoders, receive, refresh, sync, drums, samplerNotes, repeat, muteButtons, kitButtons, fx, scenes, tilt, automation]);
 
   useEffect(() => {
     if (!access) return;
@@ -667,6 +846,12 @@ export default function App() {
         } else if (data.length === 3 && status === 0xf2 && note <= 127 && velocity <= 127) {
           clockPosition.current = (note + velocity * 128) * 6;
         }
+        const editing = engine.mode === 'C4' && !engine.held.includes('ALT') &&
+          engine.held.filter(control => typeof control === 'number').length === 1 &&
+          (engine.held.includes(1) || engine.held.includes(4)) && !sceneErrorRef.current && scenes.enabled;
+        const capturePatterns = engine.mode === 'C4' && !sync.isRunning && !sceneErrorRef.current;
+        const patternChange = data.length === 2 && status >= 0xc0 && status <= 0xcf && note <= 127;
+        if (patternChange) scenes.observe(data, event.timeStamp, editing, capturePatterns);
         sync.receive(data);
         fx.observe(data);
         const tiltForwarded = tilt.observe(data);
@@ -696,17 +881,19 @@ export default function App() {
             }
           }
         }
-        const editing = engine.mode === 'C4' && !engine.held.includes('ALT') &&
-          held.length === 1 && (held[0] === 1 || held[0] === 4) && !sceneErrorRef.current && scenes.enabled;
-        scenes.observe(data, performance.now(), editing);
+        if (!patternChange) scenes.observe(data, event.timeStamp, editing, capturePatterns);
         const sceneForwarded = !tiltForwarded && scenes.forward(data);
         if (!tiltForwarded && !sceneForwarded) forwardIac(data);
+        if (patternChange && !sync.isRunning) scenes.apply();
         refresh();
       }
     };
-    if (engine.mode === 'C4' && outputRef.current && iacSender.current() && !sceneErrorRef.current &&
-      !tilt.hasPending && !fx.hasPending) scenes.enabled = true;
-    return () => { input.onmidimessage = null; transport.current = 'unknown'; tempo.reset(); bpm.current = null; clockPosition.current = null; repeat.stopAll(); fx.releaseAll(); fx.invalidate(); scenes.release(); scenes.invalidate(); scenes.enabled = false; tilt.context([], false); tilt.reset(); tilt.invalidate(); sync.disconnect(); };
+    if (outputRef.current && iacSender.current() && !sceneErrorRef.current &&
+      !tilt.hasPending && !fx.hasPending && !scenes.hasPending) {
+      scenes.enabled = true;
+      scenes.apply();
+    }
+    return () => { input.onmidimessage = null; transport.current = 'unknown'; tempo.reset(); bpm.current = null; clockPosition.current = null; repeat.stopAll(); fx.releaseAll(); scenes.release(); scenes.invalidate(); scenes.enabled = false; tilt.context([], false); tilt.reset(); tilt.invalidate(); sync.disconnect(); };
   }, [access, feedbackInput, selected.feedbackId, selected.inputId, sync, refresh, fx, scenes, engine, tilt, kitButtons, drums, repeat, tempo, saveKits, forwardIac]);
 
   useEffect(() => {
@@ -724,30 +911,37 @@ export default function App() {
   }, [access, feedbackInput, tempo, repeat, refresh]);
 
   useEffect(() => {
+    lastMuteTap.current = null;
     if (!opzOutput) sync.disconnect();
     else {
       drums.releaseAll();
+      samplerNotes.releaseAll();
       fx.releaseAll();
       scenes.release();
       tilt.reset();
-      if (engine.mode === 'C4' && feedbackInput && iacSender.current() &&
-        !sceneErrorRef.current && !tilt.hasPending && !fx.hasPending && !scenes.hasPending) scenes.enabled = true;
+      if (feedbackInput && iacSender.current() &&
+        !sceneErrorRef.current && !tilt.hasPending && !fx.hasPending && !scenes.hasPending) {
+        scenes.enabled = true;
+        scenes.apply();
+      }
     }
-    return () => { repeat.stopAll(); drums.releaseAll(); fx.releaseAll(); fx.invalidate(); scenes.release(); scenes.invalidate(); scenes.enabled = false; tilt.context([], false); tilt.reset(); tilt.invalidate(); sync.disconnect(); };
-  }, [opzOutput, feedbackInput, selected.outputId, selected.feedbackId, selected.inputId, sync, drums, repeat, fx, scenes, engine, tilt]);
+    return () => { repeat.stopAll(); drums.releaseAll(); samplerNotes.releaseAll(); fx.releaseAll(); scenes.release(); scenes.invalidate(); scenes.enabled = false; tilt.context([], false); tilt.reset(); tilt.invalidate(); sync.disconnect(); };
+  }, [opzOutput, feedbackInput, selected.outputId, selected.feedbackId, selected.inputId, sync, drums, samplerNotes, repeat, fx, scenes, engine, tilt]);
 
   useEffect(() => {
     if (iacOutput && iacOutput.id !== selected.outputId) {
+      drums.releaseAll();
+      samplerNotes.releaseAll();
       if (tilt.hasPending) tilt.reset();
       if (scenes.hasPending) scenes.release();
-      if (engine.mode === 'C4' && feedbackInput && outputRef.current &&
+      if (feedbackInput && outputRef.current &&
           !sceneErrorRef.current && !tilt.hasPending && !fx.hasPending && !scenes.hasPending) {
         scenes.enabled = true;
         scenes.apply();
       }
     }
-    return () => { tilt.context([], false); tilt.reset(); scenes.enabled = false; scenes.release(); };
-  }, [iacOutput, selected.outputId, feedbackInput, tilt, scenes, engine, fx]);
+    return () => { repeat.stopAll(); drums.releaseAll(); samplerNotes.releaseAll(); tilt.context([], false); tilt.reset(); scenes.enabled = false; scenes.release(); };
+  }, [iacOutput, selected.outputId, feedbackInput, tilt, scenes, engine, fx, repeat, drums, samplerNotes]);
 
   const enableMidi = useCallback(async () => {
     if (!navigator.requestMIDIAccess) {
@@ -828,8 +1022,7 @@ export default function App() {
   }
 
   const heldTracks = engine.held.filter((c): c is number => typeof c === 'number' &&
-    !muteButtons.has(c) && !kitButtons.has(c) && !resetButtons.has(c));
-  const trackNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16];
+    !muteButtons.has(c) && !kitButtons.has(c));
   // Revision triggers rendering after mutable engine updates.
   void revision;
   return (
@@ -852,7 +1045,7 @@ export default function App() {
             {ports.map(port => <option key={port.id} value={port.id}>{port.name || 'Unnamed input'}</option>)}
           </select>
         </label>
-        <label>OP-Z feedback input
+        <label>OP-Z input
           <select value={preferences.feedbackId} disabled={!access} onChange={event => choosePort('feedbackId', event.target.value)}>
             <option value="">Automatic{feedbackInput && !preferences.feedbackId ? `: ${feedbackInput.name}` : ''}</option>
             {preferences.feedbackId && !feedbackInput && <option value={preferences.feedbackId}>Selected input (disconnected)</option>}
@@ -875,7 +1068,6 @@ export default function App() {
           </select>
         </label>
         {iacOutput && iacOutput.id === selected.outputId && <p className="subtle">Choose separate OP-Z and IAC outputs.</p>}
-        <p>Sync overwrites project 10, pattern 16. Successful sends do not confirm a pattern switch.</p>
         <p>Observed working pattern: {sync.pattern === null ? 'none' : `project ${Math.floor(sync.pattern / 16) + 1}, pattern ${sync.pattern % 16 + 1}`}</p>
         <label>C1 encoder speed
           <select value={preferences.mixerSpeed} onChange={event => saveSettings({ ...preferences, mixerSpeed: Number(event.target.value) })}>
@@ -883,12 +1075,12 @@ export default function App() {
           </select>
         </label>
         <h3>MIXER FILTER CCS</h3>
-        <p>Map LPF and HPF per track. Hold a track first, then C1; L controls LPF and R controls HPF. Unassigned filters send nothing.</p>
+        <p>Map LPF and HPF per track. Hold C1 and a track in either order; L controls LPF and R controls HPF. Unassigned filters send nothing.</p>
         <div className="kit-editor">
           <div className="filter-row kit-head" aria-hidden="true"><span>TRACK</span><span>LPF</span><span>HPF</span></div>
           {filters.map((filter, index) => <div className="filter-row" key={index}>
-            <span>{[1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16][index]}</span>
-            {(['lpf', 'hpf'] as const).map(key => <select key={key} aria-label={`Track ${[1, 2, 3, 4, 5, 6, 7, 8, 13, 14, 15, 16][index]} ${key.toUpperCase()} CC`} value={filter[key] ?? ''}
+            <span>{trackNumbers[index]}</span>
+            {(['lpf', 'hpf'] as const).map(key => <select key={key} aria-label={`Track ${trackNumbers[index]} ${key.toUpperCase()} CC`} value={filter[key] ?? ''}
               onChange={event => updateFilter(index, key, event.target.value === '' ? null : Number(event.target.value))}>
               <option value="">—</option>{Array.from({ length: 16 }, (_, cc) => <option key={cc + 1} value={cc + 1}>{cc + 1}</option>)}
             </select>)}
@@ -898,10 +1090,13 @@ export default function App() {
         <p>Hold C2 and press a button to select a kit. To learn a note, stop the OP-Z sequencer, hold a drum button and play an OP-Z note. MIDI clock output must be enabled.</p>
         <p>Repeat follows OP-Z MIDI clock while the sequencer is running. ALT before a drum button repeats while both are held; button before ALT latches until that button is pressed again.</p>
         <button onClick={() => {
-          repeat.stopAll(); drums.releaseAll(); fx.releaseAll(); scenes.enabled = false; scenes.release();
+          repeat.stopAll(); drums.releaseAll(); samplerNotes.releaseAll(); fx.releaseAll(); scenes.enabled = false; scenes.release();
           tilt.context([], false); tilt.reset();
-          if (engine.mode === 'C4' && outputRef.current && iacSender.current() && ports.some(port => port.id === selected.feedbackId && port.id !== selected.inputId) &&
-              !sceneErrorRef.current && !tilt.hasPending && !fx.hasPending && !scenes.hasPending) scenes.enabled = true;
+          if (outputRef.current && iacSender.current() && ports.some(port => port.id === selected.feedbackId && port.id !== selected.inputId) &&
+              !sceneErrorRef.current && !tilt.hasPending && !fx.hasPending && !scenes.hasPending) {
+            scenes.enabled = true;
+            scenes.apply();
+          }
         }}>Release notes, FX, scenes and tilt</button>
         <div className="kit-editor">
           <div className="kit-row kit-head" aria-hidden="true"><span>BTN</span><span>NOTE</span><span>CH</span><span>VEL</span><span>MS</span></div>
@@ -954,10 +1149,24 @@ export default function App() {
             </div>
             <div className="button-grid">
               {controls.map((control, index) => {
+                const scene = typeof control === 'number' ? sceneButtons.indexOf(control) : -1;
+                const automationButton = engine.mode === 'C4' && (control === 2 || control === 3);
+                const samplerButton = engine.mode === 'C5' && typeof control === 'number' ? samplerControls[control - 1] : undefined;
                 const label = typeof control === 'string' ? control :
-                  engine.mode === 'C4' ? (control === 1 ? 'L' : control === 4 ? 'R' : '−') : '';
+                  samplerButton ? samplerButton.label : engine.mode === 'C4' ? (control === 1 ? 'L' : control === 4 ? 'R' :
+                    control === 2 ? <svg className="automation-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="12" cy="12" r="4" fill="currentColor" />
+                      <path d="M5 10a7 7 0 1 1 2 7M3 6v4h4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg> : control === 3 ? <svg className="automation-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      {automation.playing ? <rect x="6" y="6" width="12" height="12" fill="currentColor" /> :
+                        <path d="M7 4v16l13-8z" fill="currentColor" />}
+                    </svg> :
+                    scene >= 0 && scenes.project.scenes[scene].length ? String(scene + 1) : '−') : '';
                 return <button key={index} className={engine.held.includes(control) ? 'held' : ''}
-                  aria-label={typeof control === 'number' ? `Button ${control}` : control}
+                  aria-label={samplerButton ? `Button ${control}: ${samplerButton.name}` :
+                    automationButton ? control === 2 ? 'Button 2: Hold to record; tap to undo or redo' : 'Button 3: Play or stop automation' :
+                    typeof control === 'number' ? `Button ${control}` : control}
+                  title={automationButton ? control === 2 ? 'Hold to record; tap to undo or redo' : 'Play or stop automation' : undefined}
                   aria-pressed={engine.held.includes(control)}
                   onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); button(control, true); }}
                   onPointerUp={() => button(control, false)}
@@ -976,8 +1185,8 @@ export default function App() {
           {engine.mode === 'C1' && heldTracks.length > 0 && <>
             <h2>TRACKS</h2><div className="tracks" style={{ gridTemplateColumns: `auto repeat(${heldTracks.length}, minmax(36px, auto))` }}><div />
               {heldTracks.map(track => <b key={track}>{trackNumbers[track - 1]}</b>)}
-              <span>PAN</span>{heldTracks.map(track => <Dial key={track} label={`Track ${trackNumbers[track - 1]} pan`} value={tilt.output(trackNumbers[track - 1], 15) ?? tilt.baseValue(trackNumbers[track - 1], 15) ?? null} />)}
-              <span>LEVEL</span>{heldTracks.map(track => <Dial key={track} label={`Track ${trackNumbers[track - 1]} level`} value={tilt.output(trackNumbers[track - 1], 16) ?? tilt.baseValue(trackNumbers[track - 1], 16) ?? null} />)}
+              <span>PAN</span>{heldTracks.map(track => <Dial key={track} label={`Track ${trackNumbers[track - 1]} pan`} base={tilt.baseValue(trackNumbers[track - 1], 15) ?? null} offset={tilt.output(trackNumbers[track - 1], 15)} />)}
+              <span>LEVEL</span>{heldTracks.map(track => <Dial key={track} label={`Track ${trackNumbers[track - 1]} level`} base={tilt.baseValue(trackNumbers[track - 1], 16) ?? null} offset={tilt.output(trackNumbers[track - 1], 16)} />)}
             </div>
           </>}
           {engine.mode === 'C2' && <>
@@ -1003,8 +1212,10 @@ export default function App() {
             <input className="crossfade" type="range" min="0" max="127" aria-label="Crossfade"
               value={scenes.project.position} onChange={event => {
                 if (sceneErrorRef.current) setNotice('Cannot change scenes while the stored scene project is invalid or unreadable.');
-                else scenes.move(Number(event.target.value));
+                else moveCrossfade(Number(event.target.value));
               }} />
+            <p className="subtle" aria-label="Automation status">{automation.recording ? 'RECORDING' : automation.playing ? 'AUTOMATION PLAYING' : automation.hasRecording ? 'AUTOMATION READY' : 'NO AUTOMATION'}</p>
+            <SceneOffsets scenes={scenes} />
             {(!feedbackInput || !opzOutput || !iacOutput || iacOutput.id === outputId) && <p className="subtle">Connect OP-Z input, OP-Z output and a separate IAC output to use scenes.</p>}
           </>}
           {engine.mode === 'C5' && <>
@@ -1015,7 +1226,9 @@ export default function App() {
         </section>
       </div>
       <footer><span>{engine.mode} {names[engine.mode]}</span></footer>
-      <div className="message" role="status">{[storageError, projectError, fxError, sceneError, mixerError, notice].filter(Boolean).join(' ')}</div>
+      <div className="message" role="status">{[storageError, projectError, fxError, sceneError, mixerError,
+        automationError, notice === syncCompleteMessage ? `${notice} ${sync.observedCount} / 256 CC values observed.` : notice,
+        patternLog].filter(Boolean).join(' ')}</div>
     </main>
   );
 }
